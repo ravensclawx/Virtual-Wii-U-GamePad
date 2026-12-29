@@ -197,6 +197,9 @@ private:
     std::atomic<uint8_t> wakeChannel_{0};
     uint8_t wakeOwn_[6] = {}, wakeFrom_[6] = {}, wakeKey_[16] = {};
     std::atomic<bool> wakeTxStop_{false};
+    std::atomic<bool> wakeTxActive_{false};
+    std::atomic<bool> scanAbort_{false};
+    std::mutex radioOpMutex_;    // Serializes Scan() channel hopping vs SendWakePacket()
     std::thread wakeTxThread_;
 
     bool fastTestTimings_ = false;

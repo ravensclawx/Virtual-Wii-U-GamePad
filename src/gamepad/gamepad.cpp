@@ -423,7 +423,7 @@ void Thread() {
             else if (g_powerReleased && uic.rebootRequest < 0) start(standby ? Uic::kModeStandalone : Uic::kModeNormal, standby ? 1 : 0);
             uint8_t own[6], from[6], wkey[16] = {}, lastCh = 36, m[600];
             const bool hasFilter = g_on->soc.Radio().WakeFilter(own, from, wkey, &lastCh);
-            const bool listening = standby && hasFilter;
+            const bool listening = g_uicKeep.standby && uic.rebootRequest < 0 && hasFilter;
             if (listening && host::radio::UsbStaBridge::Instance().Active()) {
                 if (!usbWakeArmed) {
                     host::radio::UsbStaBridge::Instance().ListenForWake(own, from, wkey, lastCh);

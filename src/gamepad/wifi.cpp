@@ -382,8 +382,9 @@ struct Wifi::Impl final : Station::Chip, soc::SdioCard {
             }
         }
         if (set && !strcmp(name, "wowl_pkt")) {
-            // Allow ~800 ms of real 5 GHz CCMP wake burst before reporting WLC_E_WOWL_WAKE_IND (event 79)
-            wake_pending = 16000;
+            // Allow the full ~1.6 s real 5 GHz CCMP wake burst to finish on the wake channel before
+            // reporting WLC_E_WOWL_WAKE_IND (event 79) and letting the firmware reboot into mode 0 to join.
+            wake_pending = 32000;
             const uint8_t ch = req_channel ? req_channel : last_channel;
             fprintf(stderr, "[wifi] WoWL wowl_pkt (%d B) ch=%u has_key=%d dst=%02x:%02x:%02x:%02x:%02x:%02x\n",
                     avail > 9 ? (avail - 9) : 0, ch, has_wake_key ? 1 : 0,
@@ -666,12 +667,16 @@ bool Wifi::WakeFilter(uint8_t own[6], uint8_t from[6], uint8_t* wakeKey16, uint8
 }
 void Wifi::SetWakeMemory(const std::string& path) {
     impl_->wake_path = path;
-    // Also restore saved wake key & last channel without forcing wake_filter on
+    // Restore saved peer MAC, wake key & last channel without forcing wake_filter on
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) return;
     uint8_t b[25] = {};
     const size_t n = fread(b, 1, sizeof b, f);
     fclose(f);
+    if (n >= 7 && (b[1] || b[2] || b[3] || b[4] || b[5] || b[6])) {
+        memcpy(impl_->wake_from, b + 1, 6);
+        memcpy(impl_->wifi_bssid, b + 1, 6);
+    }
     if (n >= 25) {
         if (b[7]) { memcpy(impl_->wake_key, b + 8, 16); impl_->has_wake_key = true; }
         if (b[24] >= 36 && b[24] <= 177) {

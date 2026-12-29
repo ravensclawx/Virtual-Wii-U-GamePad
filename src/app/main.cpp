@@ -38,6 +38,8 @@ void PrintHelp(const char* prog) {
         "  --mode <n>            Boot UIC mode explicitly (0=normal, 5=sync, 9=tv, 14=standalone)\n"
         "  --headless [sec]      Run without GUI for [sec] seconds (default: until Ctrl+C)\n"
         "  --tap-power <sec>     In headless mode, simulate tapping Power after <sec> seconds\n"
+        "  --hold-power <sec>    In headless mode, simulate holding Power (1.8 s) at <sec> seconds\n"
+        "  --touch <x,y@sec>     In headless mode, tap screen (x,y) at <sec> (repeatable)\n"
         "  --shot <path.png>     In headless mode, save the final 854x480 screen frame to PNG\n"
         "  --debug <switches>    Enable debug switches (comma-separated, e.g. pad.print,pad.wifi)\n"
         "  --help                Show this help\n",
@@ -59,6 +61,9 @@ int main(int argc, char** argv) {
     bool startOff = false;
     uint8_t startSubParam0 = 0;
     double tapPowerAtSec = -1.0;
+    double holdPowerAtSec = -1.0;
+    struct ScheduledTouch { int x = 0, y = 0; double atSec = 0.0; bool logged = false; };
+    std::vector<ScheduledTouch> touches;
     std::string shotPath;
     bool overrideUsbLoc = false;
     uint32_t cliUsbLoc = 0;
@@ -94,6 +99,13 @@ int main(int argc, char** argv) {
             startOff = true;
         } else if (arg == "--tap-power" && i + 1 < argc) {
             tapPowerAtSec = std::atof(argv[++i]);
+        } else if (arg == "--hold-power" && i + 1 < argc) {
+            holdPowerAtSec = std::atof(argv[++i]);
+        } else if (arg == "--touch" && i + 1 < argc) {
+            ScheduledTouch t;
+            if (std::sscanf(argv[++i], "%d,%d@%lf", &t.x, &t.y, &t.atSec) == 3) {
+                touches.push_back(t);
+            }
         } else if (arg == "--shot" && i + 1 < argc) {
             shotPath = argv[++i];
         } else if (arg == "--headless") {
@@ -219,25 +231,39 @@ int main(int argc, char** argv) {
             return 1;
         }
         const auto start = std::chrono::steady_clock::now();
-        bool powerTapActive = false;
-        bool powerTapDone = false;
+        bool powerTapLogged = false;
+        bool powerHoldLogged = false;
         while (!g_sigStop) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
             const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-            if (tapPowerAtSec >= 0.0 && !powerTapDone) {
-                if (!powerTapActive && elapsed >= tapPowerAtSec) {
-                    gamepad::Input in{};
-                    in.power = true;
-                    gamepad::SetInput(in);
-                    powerTapActive = true;
+            gamepad::Input in{};
+            if (tapPowerAtSec >= 0.0 && elapsed >= tapPowerAtSec && elapsed < tapPowerAtSec + 0.25) {
+                in.power = true;
+                if (!powerTapLogged) {
+                    powerTapLogged = true;
                     std::printf("[HEADLESS] Tapped Power at %.2f s\n", elapsed);
-                } else if (powerTapActive && elapsed >= tapPowerAtSec + 0.25) {
-                    gamepad::Input in{};
-                    gamepad::SetInput(in);
-                    powerTapActive = false;
-                    powerTapDone = true;
                 }
             }
+            if (holdPowerAtSec >= 0.0 && elapsed >= holdPowerAtSec && elapsed < holdPowerAtSec + 1.8) {
+                in.power = true;
+                if (!powerHoldLogged) {
+                    powerHoldLogged = true;
+                    std::printf("[HEADLESS] Holding Power at %.2f s\n", elapsed);
+                }
+            }
+            for (auto& t : touches) {
+                if (elapsed >= t.atSec && elapsed < t.atSec + 0.20) {
+                    in.touch = true;
+                    in.tx = t.x;
+                    in.ty = t.y;
+                    if (!t.logged) {
+                        t.logged = true;
+                        std::printf("[HEADLESS] Touch (%d,%d) at %.2f s\n", t.x, t.y, elapsed);
+                    }
+                    break;
+                }
+            }
+            gamepad::SetInput(in);
             if (headlessSec > 0 && elapsed >= double(headlessSec)) {
                 break;
             }

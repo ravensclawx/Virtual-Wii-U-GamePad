@@ -135,10 +135,12 @@ bool SoftSta::Start(RadioDevice* radio, SoftStaCallbacks callbacks) {
 void SoftSta::StopWakeTx() {
     wakeTxStop_.store(true, std::memory_order_release);
     if (wakeTxThread_.joinable()) wakeTxThread_.join();
+    wakeTxActive_.store(false, std::memory_order_release);
 }
 
 void SoftSta::Stop() {
     running_.store(false, std::memory_order_release);
+    scanAbort_.store(true, std::memory_order_release);
     wakeListen_.store(false, std::memory_order_release);
     StopWakeTx();
     {
@@ -234,8 +236,17 @@ std::vector<ScannedNetwork> SoftSta::Scan(const uint8_t ownMac[6],
                                           const std::vector<uint8_t>& channels,
                                           const std::string& targetSsid) {
     if (!radio_ || !radio_->IsOpen()) return {};
+    // Never interrupt an active WoWL wake burst (LVC_ fires WLC_SCAN right before wowl_pkt,
+    // and SUBACTIVE polls Join() in the background while the wake burst is going out).
+    if (wakeTxActive_.load(std::memory_order_acquire)) {
+        return {};
+    }
+    std::lock_guard<std::mutex> opLk(radioOpMutex_);
+    if (wakeTxActive_.load(std::memory_order_acquire)) {
+        return {};
+    }
+    scanAbort_.store(false, std::memory_order_release);
     StopWakeListen();
-    StopWakeTx();
 
     // Build deduplicated 5 GHz channel list, prioritizing last known channel first.
     std::vector<uint8_t> chList;
@@ -284,7 +295,7 @@ std::vector<ScannedNetwork> SoftSta::Scan(const uint8_t ownMac[6],
                 chList.size(), targetSsid.c_str());
     bool foundTarget = false;
     for (uint8_t ch : chList) {
-        if (!running_.load(std::memory_order_acquire)) break;
+        if (!running_.load(std::memory_order_acquire) || scanAbort_.load(std::memory_order_acquire)) break;
         {
             std::lock_guard<std::mutex> lk(mutex_);
             scanChannel_ = ch;
@@ -301,8 +312,11 @@ std::vector<ScannedNetwork> SoftSta::Scan(const uint8_t ownMac[6],
         bool sentSecondProbe = false;
         bool extendedForBeacon = false;
 
-        while (running_.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) {
+        while (running_.load(std::memory_order_acquire) &&
+               !scanAbort_.load(std::memory_order_acquire) &&
+               std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(std::chrono::milliseconds(fastTestTimings_ ? 2 : 10));
+            if (scanAbort_.load(std::memory_order_acquire)) break;
             if (!dfs && !sentSecondProbe &&
                 std::chrono::steady_clock::now() >= deadline - std::chrono::milliseconds(totalMs / 2)) {
                 SendProbeReq(ownMac, targetSsid);
@@ -684,8 +698,11 @@ void SoftSta::HandleEapolKeyLocked(const uint8_t* eapol, size_t len) {
 int SoftSta::Join(const uint8_t ownMac[6], const std::string& ssid, const std::string& key,
                   uint8_t outBssid[6], uint8_t* outChannel) {
     if (!radio_ || !radio_->IsOpen() || ssid.empty()) return 1;
+    // If a WoWL wake burst is actively transmitting, let it finish before scanning/joining!
+    if (wakeTxActive_.load(std::memory_order_acquire)) {
+        return 1;
+    }
     StopWakeListen();
-    StopWakeTx();
 
     const bool wantSecured = !key.empty();
     uint8_t parsedPmk[32] = {};
@@ -1237,7 +1254,12 @@ bool SoftSta::BuildWakeFrame(const uint8_t da[6], const uint8_t sa[6], const uin
 
 bool SoftSta::SendWakePacket(const uint8_t* eth, size_t len, const uint8_t key[16], uint8_t channelHint) {
     if (!eth || len < 14 || !key) return false;
+    // Preempt any in-flight 25-channel scan immediately so it cannot hop off the wake channel!
+    wakeTxActive_.store(true, std::memory_order_release);
+    scanAbort_.store(true, std::memory_order_release);
+    StopWakeListen();
     StopWakeTx();
+    wakeTxActive_.store(true, std::memory_order_release);
 
     std::vector<uint8_t> plain;
     const uint16_t type = ReadBe16(eth + 12);
@@ -1251,14 +1273,22 @@ bool SoftSta::SendWakePacket(const uint8_t* eth, size_t len, const uint8_t key[1
     RadioDevice* radio = nullptr;
     uint8_t tuneCh = channelHint ? channelHint : lastKnownChannel_.load(std::memory_order_relaxed);
     if (tuneCh < 36 || tuneCh > 177) tuneCh = 36;
-    {
-        std::lock_guard<std::mutex> lk(mutex_);
-        if (!radio_ || !radio_->IsOpen()) return false;
-        radio = radio_;
-    }
 
-    radio->SetChannel(tuneCh, 20, 0, /*skipIqk=*/false);
-    radio->SetStationMode(eth, eth + 6, false);
+    // Wait for any aborted Scan() to exit radioOpMutex_ before tuning to the wake channel.
+    {
+        std::lock_guard<std::mutex> opLk(radioOpMutex_);
+        {
+            std::lock_guard<std::mutex> lk(mutex_);
+            if (!radio_ || !radio_->IsOpen()) {
+                wakeTxActive_.store(false, std::memory_order_release);
+                return false;
+            }
+            radio = radio_;
+        }
+        radio->SetChannel(tuneCh, 20, 0, /*skipIqk=*/false);
+        radio->SetStationMode(eth, eth + 6, false);
+        curChannel_.store(tuneCh, std::memory_order_relaxed);
+    }
 
     std::array<uint8_t, 6> da{}, sa{};
     std::array<uint8_t, 16> k{};
@@ -1267,7 +1297,10 @@ bool SoftSta::SendWakePacket(const uint8_t* eth, size_t len, const uint8_t key[1
     std::memcpy(k.data(), key, 16);
 
     std::vector<uint8_t> first;
-    if (!BuildWakeFrame(da.data(), sa.data(), k.data(), plain, 0, first)) return false;
+    if (!BuildWakeFrame(da.data(), sa.data(), k.data(), plain, 0, first)) {
+        wakeTxActive_.store(false, std::memory_order_release);
+        return false;
+    }
     const bool ok = radio->TxFrame(first.data(), first.size(), RadioTxQueue::Vo, true, false);
     std::printf("[SoftSTA] Sending wake burst on ch=%u to %02x:%02x:%02x:%02x:%02x:%02x (pat=%02x:%02x:%02x:%02x:%02x:%02x type=0x%02x, %zu B -> %zu on air)%s\n",
                 tuneCh, da[0], da[1], da[2], da[3], da[4], da[5],
@@ -1292,12 +1325,14 @@ bool SoftSta::SendWakePacket(const uint8_t* eth, size_t len, const uint8_t key[1
                 if (radio->TxFrame(frame.data(), frame.size(), RadioTxQueue::Vo, true, false)) {
                     consecFail = 0;
                 } else {
-                    if (++consecFail >= 8) return;
+                    if (++consecFail >= 8) break;
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 }
             }
+            if (consecFail >= 8) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
+        wakeTxActive_.store(false, std::memory_order_release);
     });
     return ok;
 }

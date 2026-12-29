@@ -309,6 +309,24 @@ int main() {
     }
     std::printf("[PASS] Multi-cycle Disconnect -> Standby WoWL -> Reconnect across channel changes\n");
 
+    // ---- Test 5: STA -> AP WoWL wake burst preempts concurrent Scan() ----
+    ap.ListenForWake(apMac, staMac, wakeKey);
+    // Start a multi-channel scan on a background thread, then immediately fire SendWakePacket
+    std::thread bgScan([&]() {
+        sta.Scan(staMac, { 36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 149 });
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    std::vector<uint8_t> staWakeEth(14 + 25, 0);
+    std::memcpy(staWakeEth.data(), apMac, 6);
+    std::memcpy(staWakeEth.data() + 6, staMac, 6);
+    staWakeEth[12] = 0x00; staWakeEth[13] = 0x19;
+    std::memcpy(staWakeEth.data() + 15, apMac, 6);
+    CHECK(sta.SendWakePacket(staWakeEth.data(), staWakeEth.size(), wakeKey, 149));
+    bgScan.join();
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    CHECK(ap.TakeWakeHeard());
+    std::printf("[PASS] STA -> AP WoWL wake burst preempts concurrent Scan() and wakes AP\n");
+
     sta.Stop();
     ap.Stop();
     std::printf("ALL SoftSta TESTS PASSED!\n");
