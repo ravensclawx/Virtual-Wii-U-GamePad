@@ -16,10 +16,8 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QKeyEvent>
-#include <QLabel>
 #include <QMenuBar>
 #include <QMessageBox>
-#include <QStatusBar>
 #include <QTimer>
 #include <QUrl>
 #include <chrono>
@@ -58,14 +56,9 @@ MainWindow::MainWindow(std::string dataFolder, Settings settings)
     screen_->onMouseMotionEnd = [this] { controls_.EndMouseMotion(); };
     screen_->onAmiiboDropped = [this](const std::string& path) { ScanAmiiboPath(path); };
 
-    connStatus_ = new QLabel("Not Connected");
-    hwStatus_ = new QLabel;
-    statusBar()->addWidget(connStatus_, 1);
-    statusBar()->addPermanentWidget(hwStatus_);
-
-    // Comfortable 1x GamePad size + chrome
+    // Clean 1x GamePad size + margin (no status bar)
     const int barH = menuBar()->isNativeMenuBar() ? 0 : menuBar()->sizeHint().height();
-    resize(gamepad::kScreenWidth + 24, gamepad::kScreenHeight + barH + 48);
+    resize(gamepad::kScreenWidth + 20, gamepad::kScreenHeight + barH + 20);
     ApplyDarkTitleBar(this);
 
     controls_.SetConfig(inputCfg_);
@@ -148,13 +141,13 @@ void MainWindow::BuildMenus() {
     connect(scale1, &QAction::triggered, this, [this] {
         if (isFullScreen()) SetFullScreen(false);
         const int barH = menuBar()->isNativeMenuBar() ? 0 : menuBar()->sizeHint().height();
-        resize(gamepad::kScreenWidth + 20, gamepad::kScreenHeight + barH + statusBar()->sizeHint().height() + 20);
+        resize(gamepad::kScreenWidth + 20, gamepad::kScreenHeight + barH + 20);
     });
     auto* scale15 = view->addAction("1.5× Size (1281×720)");
     connect(scale15, &QAction::triggered, this, [this] {
         if (isFullScreen()) SetFullScreen(false);
         const int barH = menuBar()->isNativeMenuBar() ? 0 : menuBar()->sizeHint().height();
-        resize(int(gamepad::kScreenWidth * 1.5) + 20, int(gamepad::kScreenHeight * 1.5) + barH + statusBar()->sizeHint().height() + 20);
+        resize(int(gamepad::kScreenWidth * 1.5) + 20, int(gamepad::kScreenHeight * 1.5) + barH + 20);
     });
 
     // GamePad
@@ -202,7 +195,7 @@ void MainWindow::BuildMenus() {
     addAction(removeAmiiboAct_);
     connect(removeAmiiboAct_, &QAction::triggered, this, [this] {
         gamepad::Tag(nullptr);
-        UpdateStatusBar();
+        if (removeAmiiboAct_) removeAmiiboAct_->setEnabled(false);
     });
 
     pad->addSeparator();
@@ -331,7 +324,6 @@ void MainWindow::ApplySettings() {
     if (headphonesAct_) headphonesAct_->setChecked(settings_.headphones);
     if (chargerAct_) chargerAct_->setChecked(settings_.charger);
     RefreshOpenDialogs();
-    UpdateStatusBar();
 }
 
 void MainWindow::ApplyConnection() {
@@ -347,7 +339,6 @@ void MainWindow::ApplyConnection() {
         air_connect_udp(settings_.udpHost.c_str(), settings_.udpPort);
     }
     RefreshOpenDialogs();
-    UpdateStatusBar();
 }
 
 bool MainWindow::StartGamepad(std::string& error, int mode, bool startOff) {
@@ -355,9 +346,7 @@ bool MainWindow::StartGamepad(std::string& error, int mode, bool startOff) {
     startOff_ = startOff;
     const std::string padDir = (std::filesystem::path(dataFolder_) / "system" / "gamepad").string();
     ApplyConnection();
-    const bool ok = gamepad::Start(padDir, /*realtime=*/true, /*onAfter=*/0.0, error, mode, startOff);
-    UpdateStatusBar();
-    return ok;
+    return gamepad::Start(padDir, /*realtime=*/true, /*onAfter=*/0.0, error, mode, startOff);
 }
 
 void MainWindow::SetFullScreen(bool on) {
@@ -365,13 +354,11 @@ void MainWindow::SetFullScreen(bool on) {
     if (on) {
         wasMaximized_ = isMaximized();
         if (!menuBar()->isNativeMenuBar()) menuBar()->hide();
-        statusBar()->hide();
         screen_->SetFullScreenMode(true);
         showFullScreen();
     } else {
         screen_->SetFullScreenMode(false);
         if (!menuBar()->isNativeMenuBar()) menuBar()->show();
-        statusBar()->show();
         if (wasMaximized_) showMaximized();
         else showNormal();
     }
@@ -383,7 +370,7 @@ void MainWindow::ScanAmiiboPath(const std::string& path) {
     if (!gamepad::Tag(path.c_str(), &err)) {
         QMessageBox::warning(this, "Unable to scan amiibo", Str(err));
     }
-    UpdateStatusBar();
+    if (removeAmiiboAct_) removeAmiiboAct_->setEnabled(gamepad::TagPresent());
 }
 
 void MainWindow::Tick() {
@@ -413,67 +400,7 @@ void MainWindow::Tick() {
     HostCamera(settings_.padCamera && gamepad::CameraOn(), &gamepad::Camera, settings_.cameraDevice);
     audio_.UpdateMicrophone(settings_.padMicrophone && gamepad::MicrophoneOn(), &gamepad::Microphone, settings_.micDevice);
 
-    if (++statusTick_ >= 30) {
-        statusTick_ = 0;
-        UpdateStatusBar();
-    }
-}
-
-void MainWindow::UpdateStatusBar() {
     if (removeAmiiboAct_) removeAmiiboAct_->setEnabled(gamepad::TagPresent());
-
-#ifdef __APPLE__
-    constexpr const char* kMod = "Cmd";
-#else
-    constexpr const char* kMod = "Ctrl";
-#endif
-
-    const gamepad::Status padSt = gamepad::GetStatus();
-    const auto wifiSt = host::radio::UsbStaBridge::Instance().Status();
-
-    if (padSt.power == gamepad::PowerState::Standby) {
-        if (wifiSt.active && (wifiSt.wakeListening || padSt.wakeListening)) {
-            const uint8_t ch = wifiSt.wakeListening ? wifiSt.wakeChannel : padSt.wakeChannel;
-            connStatus_->setText(QString("Standby · WoWL Ch %1").arg(ch));
-        } else {
-            connStatus_->setText("Standby");
-        }
-    } else if (padSt.power == gamepad::PowerState::Off) {
-        connStatus_->setText("Off");
-    } else {
-        QString modePrefix;
-        if (padSt.bootMode == 14 && padSt.subParam0 == 1) modePrefix = "Quick Start · ";
-        else if (padSt.bootMode == 14) modePrefix = "Waking · ";
-        else if (padSt.bootMode == 5) modePrefix = "Pairing · ";
-        else if (padSt.bootMode == 9) modePrefix = "TV Remote · ";
-
-        if (settings_.connection == ConnectionMode::UsbWifi) {
-            if (wifiSt.active && wifiSt.linked) {
-                connStatus_->setText(QString("%1Wi-Fi: %2 · %3 · Ch %4 · %5 dBm")
-                    .arg(modePrefix).arg(Str(wifiSt.adapterName)).arg(Str(wifiSt.ssid))
-                    .arg(wifiSt.channel).arg(int(wifiSt.rssi)));
-            } else if (wifiSt.active) {
-                connStatus_->setText(QString("%1Wi-Fi: %2 · Searching (%3+Y to Pair)")
-                    .arg(modePrefix).arg(Str(wifiSt.adapterName)).arg(kMod));
-            } else if (!wifiSt.lastError.empty()) {
-                connStatus_->setText(QString("%1Wi-Fi Error: %2").arg(modePrefix).arg(Str(wifiSt.lastError)));
-            } else {
-                connStatus_->setText(QString("%1Wi-Fi: No adapter active (Settings → Connection)").arg(modePrefix));
-            }
-        } else if (settings_.connection == ConnectionMode::UdpAir) {
-            connStatus_->setText(QString("%1UDP: %2:%3").arg(modePrefix).arg(Str(settings_.udpHost)).arg(settings_.udpPort));
-        } else {
-            connStatus_->setText(QString("%1Standalone (Offline)").arg(modePrefix));
-        }
-    }
-
-    QStringList tags;
-    if (gamepad::TagPresent()) tags << "amiibo";
-    if (gamepad::SensorBarOn()) tags << "IR Bar";
-    if (gamepad::CameraOn()) tags << "Cam";
-    if (gamepad::MicrophoneOn()) tags << "Mic";
-    if (controls_.UsingHostMotion()) tags << "IMU";
-    hwStatus_->setText(tags.join(" · "));
 }
 
 void MainWindow::closeEvent(QCloseEvent* e) {
@@ -486,7 +413,6 @@ void MainWindow::changeEvent(QEvent* e) {
     } else if (e->type() == QEvent::WindowStateChange) {
         const bool fs = isFullScreen();
         if (!menuBar()->isNativeMenuBar()) menuBar()->setVisible(!fs);
-        statusBar()->setVisible(!fs);
         screen_->SetFullScreenMode(fs);
         if (fullScreenAct_) fullScreenAct_->setText(fs ? "Exit Full Screen" : "Enter Full Screen");
     }

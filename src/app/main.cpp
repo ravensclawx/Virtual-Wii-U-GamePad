@@ -33,7 +33,8 @@ void PrintHelp(const char* prog) {
         "  --scan [ssid]         Scan 5 GHz channels with the USB Wi-Fi adapter and exit\n"
         "  --wake-test [ch]      Send a WoWL wake burst from saved wake memory and scan for the Wii U\n"
         "  --udp <host:port>     Connect to a Virtual Wii U over UDP instead of USB Wi-Fi\n"
-        "  --standby             Start powered off / in Standby (as left on the cradle)\n"
+        "  --standby             Start powered off / in Standby (default in GUI)\n"
+        "  --power-on            Power the GamePad on immediately at launch\n"
         "  --mode <n>            Boot UIC mode explicitly (0=normal, 5=sync, 9=tv, 14=standalone)\n"
         "  --headless [sec]      Run without GUI for [sec] seconds (default: until Ctrl+C)\n"
         "  --tap-power <sec>     In headless mode, simulate tapping Power after <sec> seconds\n"
@@ -57,7 +58,7 @@ int main(int argc, char** argv) {
     bool headless = false;
     int headlessSec = 0;
     int startMode = 0;
-    bool startOff = false;
+    int startOffOverride = -1; // -1 = default (GUI: standby/off, headless: power-on), 0 = power-on, 1 = standby
     double tapPowerAtSec = -1.0;
     double holdPowerAtSec = -1.0;
     struct ScheduledTouch { int x = 0, y = 0; double atSec = 0.0; bool logged = false; };
@@ -89,8 +90,11 @@ int main(int argc, char** argv) {
             cliUdp = argv[++i];
         } else if (arg == "--mode" && i + 1 < argc) {
             startMode = std::atoi(argv[++i]);
+            startOffOverride = 0;
         } else if (arg == "--standby") {
-            startOff = true;
+            startOffOverride = 1;
+        } else if (arg == "--power-on") {
+            startOffOverride = 0;
         } else if (arg == "--tap-power" && i + 1 < argc) {
             tapPowerAtSec = std::atof(argv[++i]);
         } else if (arg == "--hold-power" && i + 1 < argc) {
@@ -219,6 +223,7 @@ int main(int argc, char** argv) {
             air_connect_udp(settings.udpHost.c_str(), settings.udpPort);
         }
         std::string err;
+        const bool startOff = (startOffOverride == 1);
         if (!gamepad::Start(padDir.string(), /*realtime=*/true, /*onAfter=*/0.0, err,
                             startMode, startOff)) {
             std::fprintf(stderr, "[HEADLESS] Failed to start GamePad: %s\n", err.c_str());
@@ -300,6 +305,7 @@ int main(int argc, char** argv) {
 
     app::gui::MainWindow win(dataDir, settings);
     std::string err;
+    const bool startOff = (startOffOverride != 0);
     if (!win.StartGamepad(err, startMode, startOff)) {
         QMessageBox::critical(&win, "Virtual Wii U GamePad",
                               QString("Could not start GamePad firmware:\n%1").arg(QString::fromStdString(err)));

@@ -14,7 +14,6 @@
 #include <vector>
 
 class QAction;
-class QLabel;
 class QMenu;
 class QTimer;
 
@@ -38,7 +37,6 @@ private:
     void ApplySettings();
     void SetFullScreen(bool on);
     void Tick();
-    void UpdateStatusBar();
     void ScanAmiiboPath(const std::string& path);
     void RebuildAdapterQuickMenu();
 
@@ -50,7 +48,6 @@ private:
     std::shared_ptr<IrMonitorDevice> irMonitor_;
 
     ScreenWidget* screen_ = nullptr;
-    QLabel *connStatus_ = nullptr, *hwStatus_ = nullptr;
     QTimer* tickTimer_ = nullptr;
     QMenu* adapterMenu_ = nullptr;
     QAction *fullScreenAct_ = nullptr, *removeAmiiboAct_ = nullptr;
@@ -60,7 +57,6 @@ private:
     std::vector<uint8_t> rgbaBuf_;
     uint64_t lastScreenGen_ = 0;
     double padPowerUntil_ = 0.0;
-    int statusTick_ = 0;
     bool wasMaximized_ = false;
     int startMode_ = 0;
     bool startOff_ = false;
