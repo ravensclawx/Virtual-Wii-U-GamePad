@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -268,27 +269,63 @@ void TestIrToyPulseEncoding() {
 
 void TestTvCodePartition() {
     const auto tv = provision::BuildOpenTvCodePartition();
-    Check(tv.size() > 1024 && tv.size() <= provision::kTvCodeMaxSize, "TVcode partition size within bounds");
-    if (tv.size() > 32) {
+    Check(tv.size() > 64 * 1024 && tv.size() <= provision::kTvCodeMaxSize, "TVcode partition size within bounds");
+    if (tv.size() > 64) {
         Check(tv[0] == 3, "TVcode format version == 3");
-        Check(tv[9] == 1 && tv[10] == uint8_t('T'), "TVcode category 'T' present");
-        const uint16_t count = uint16_t((tv[11] << 8) | tv[12]);
-        Check(count >= 40, "TVcode contains >= 40 TV device entries");
-        // Verify Vizio (1758) and Samsung (2051) and LG (1423) and Sony (0) exist in sorted directory
-        bool foundVizio = false, foundSamsung = false, foundLg = false, foundSony = false;
-        const size_t dirOff = 0x11;
-        for (uint16_t i = 0; i < count; i++) {
-            const size_t e = dirOff + size_t(i) * 8;
-            const uint16_t code = uint16_t((tv[e] << 8) | tv[e + 1]);
-            const uint16_t tLen = uint16_t((tv[e + 6] << 8) | tv[e + 7]);
-            Check(tLen > 0 && tLen <= 3072, "TVcode device timing blob fits LVC_ 3072B limit");
-            if (code == 1758) foundVizio = true;
-            if (code == 2051) foundSamsung = true;
-            if (code == 1423) foundLg = true;
-            if (code == 0) foundSony = true;
+        const uint32_t buildId = (uint32_t(tv[1]) << 24) | (uint32_t(tv[2]) << 16) |
+                                 (uint32_t(tv[3]) << 8)  | uint32_t(tv[4]);
+        Check(buildId == provision::kOpenTvCodeBuildId, "TVcode buildId matches kOpenTvCodeBuildId");
+        const uint8_t numCats = tv[9];
+        Check(numCats == 5, "TVcode has all 5 Wii U categories (C, N, S, T, Y)");
+
+        const size_t totalSlotOff = 0x0A + size_t(numCats) * 5;
+        const uint16_t totalSlots = uint16_t((tv[totalSlotOff] << 8) | tv[totalSlotOff + 1]);
+        Check(totalSlots == 2411 + 1, "TVcode contains exact 2,411 Wii U codes + 1 sentinel");
+
+        const size_t dirBase = totalSlotOff + 2;
+        bool boundsOk = true;
+        bool sortedOk = true;
+        std::map<char, std::map<uint16_t, bool>> byCat;
+        for (uint8_t ci = 0; ci < numCats; ci++) {
+            const size_t co = 0x0A + size_t(ci) * 5;
+            const char ch = char(tv[co]);
+            const uint16_t count = uint16_t((tv[co + 1] << 8) | tv[co + 2]);
+            const uint16_t first = uint16_t((tv[co + 3] << 8) | tv[co + 4]);
+            uint16_t prev = 0;
+            for (uint16_t i = 0; i < count; i++) {
+                const size_t e = dirBase + size_t(first + i) * 8;
+                const size_t en = dirBase + size_t(first + i + 1) * 8;
+                const uint16_t code = uint16_t((tv[e] << 8) | tv[e + 1]);
+                const uint32_t off = (uint32_t(tv[e + 2]) << 24) | (uint32_t(tv[e + 3]) << 16) |
+                                     (uint32_t(tv[e + 4]) << 8)  | uint32_t(tv[e + 5]);
+                const uint32_t nextOff = (uint32_t(tv[en + 2]) << 24) | (uint32_t(tv[en + 3]) << 16) |
+                                         (uint32_t(tv[en + 4]) << 8)  | uint32_t(tv[en + 5]);
+                const uint16_t tLen = uint16_t((tv[e + 6] << 8) | tv[e + 7]);
+                const uint32_t kLen = (nextOff > off + tLen) ? (nextOff - off - tLen) : 0;
+                if (i > 0 && code <= prev) sortedOk = false;
+                if (tLen == 0 || tLen > 3072 || kLen == 0 || kLen > 1024) boundsOk = false;
+                prev = code;
+                byCat[ch][code] = true;
+            }
         }
-        Check(foundVizio && foundSamsung && foundLg && foundSony,
-              "TVcode includes Vizio (T1758), Samsung (T2051), LG (T1423), Sony (T0000)");
+        Check(sortedOk, "All 2,411 TVcode entries strictly sorted within category");
+        Check(boundsOk, "All 2,411 TVcode timing (<=3072B) and keymap (<=1024B) blobs fit LVC_ limits");
+        Check(byCat['T'].size() == 1189 && byCat['C'].size() == 242 && byCat['N'].size() == 47 &&
+              byCat['S'].size() == 868 && byCat['Y'].size() == 65,
+              "Exact per-category counts match Wii U System Settings (T:1189 C:242 N:47 S:868 Y:65)");
+        Check(byCat['T'].count(1758) && byCat['T'].count(2051) && byCat['T'].count(1423) &&
+              byCat['T'].count(0) && byCat['T'].count(1480) && byCat['T'].count(1867) &&
+              byCat['T'].count(54) && byCat['T'].count(93) && byCat['T'].count(53) &&
+              byCat['T'].count(47) && byCat['C'].count(1376) && byCat['C'].count(1877) &&
+              byCat['N'].count(1272) && byCat['S'].count(1377) && byCat['S'].count(775) &&
+              byCat['S'].count(1175) && byCat['Y'].count(1633) && byCat['Y'].count(490),
+              "Representative Wii U codes present across all 5 categories");
+        Check(!byCat['T'].count(3761) && !byCat['T'].count(3919) && !byCat['T'].count(4398) &&
+              !byCat['C'].count(476),
+              "Non-Wii-U codes excluded");
+        std::printf("[TVcode] partition=%zu bytes (%.1f%% of 1.875 MiB), %u codes across %u categories\n",
+                    tv.size(), 100.0 * double(tv.size()) / double(provision::kTvCodeMaxSize),
+                    unsigned(totalSlots - 1), unsigned(numCats));
     }
 }
 
