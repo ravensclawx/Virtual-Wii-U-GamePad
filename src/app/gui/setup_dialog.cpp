@@ -7,7 +7,6 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDialog>
-#include <QFileDialog>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -18,11 +17,8 @@
 #include <QVBoxLayout>
 #include <algorithm>
 #include <atomic>
-#include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <memory>
-#include <sstream>
 #include <thread>
 
 namespace app::gui {
@@ -74,14 +70,6 @@ public:
         form->Row("Region", region_);
 
         form->Section("Encryption Key");
-        importKeys_ = new QPushButton("Import keys.txt / otp.bin…");
-        connect(importKeys_, &QPushButton::clicked, this, [this] {
-            const QString path = QFileDialog::getOpenFileName(
-                this, "Choose keys.txt or otp.bin", {}, "Keys (*.txt *.bin);;All files (*)");
-            if (!path.isEmpty()) ImportKeys(path.toStdString());
-        });
-        form->Row("Import from file", importKeys_);
-
         commonKey_ = new QLineEdit;
         commonKey_->setEchoMode(QLineEdit::Password);
         commonKey_->setPlaceholderText("32 hexadecimal digits");
@@ -163,36 +151,9 @@ private:
         else prefs::Set("Provision.KeyCommon", commonKey_->text().toStdString());
     }
 
-    void ImportKeys(const std::string& path) {
-        std::ifstream f(path, std::ios::binary | std::ios::ate);
-        if (!f) { QMessageBox::warning(this, "Import Keys", "Could not read " + Str(path)); return; }
-        const auto sz = f.tellg();
-        f.seekg(0);
-        if (sz == 0x400) {
-            uint8_t otp[0x400]{};
-            f.read(reinterpret_cast<char*>(otp), 0x400);
-            std::array<uint8_t, 16> k{};
-            std::memcpy(k.data(), &otp[0x0E0], 16);
-            commonKey_->setText(Str(provision::ToHex16(k)));
-            SaveFields();
-            return;
-        }
-        std::ostringstream ss;
-        ss << f.rdbuf();
-        provision::SystemKeys keys;
-        provision::ParseKeysText(ss.str(), keys);
-        if (keys.hasCommon) {
-            commonKey_->setText(Str(provision::ToHex16(keys.commonKey)));
-            SaveFields();
-        } else {
-            QMessageBox::warning(this, "Import Keys", "No Wii U Common Key was found in that file.");
-        }
-    }
-
     void SetInputsEnabled(bool en) {
         region_->setEnabled(en);
         commonKey_->setEnabled(en);
-        importKeys_->setEnabled(en);
         start_->setEnabled(en);
         start_->setVisible(en);
         progressBox_->setVisible(!en);
@@ -295,7 +256,6 @@ private:
     QScrollArea* scroll_ = nullptr;
     QComboBox* region_ = nullptr;
     QLineEdit* commonKey_ = nullptr;
-    QPushButton* importKeys_ = nullptr;
     QPushButton *cancel_ = nullptr, *start_ = nullptr;
     QLabel *stage_ = nullptr, *percent_ = nullptr;
     QProgressBar* progress_ = nullptr;
