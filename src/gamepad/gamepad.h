@@ -78,6 +78,9 @@ std::shared_ptr<IrDevice> GetIrDevice();
 // Returns whether the GamePad had power when this frame was published.
 bool Screen(uint8_t* rgba);
 uint64_t ScreenGeneration();
+// Blocks until ScreenGeneration() differs from `afterGeneration` or `timeoutMs` elapses.
+// Returns true if a new frame is available.
+bool WaitForScreen(uint64_t afterGeneration, int timeoutMs);
 // The loudspeaker: 48 kHz, 16-bit stereo. Hands over up to `max` frames it was given since last asked; returns
 // how many. May be called from the host's audio thread.
 int Speaker(int16_t* out, int max);

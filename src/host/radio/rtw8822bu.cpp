@@ -1416,41 +1416,49 @@ bool Rtw8822buDevice::TxFrame(const uint8_t* dot11, size_t len, RadioTxQueue que
         ? uint16_t((uint16_t(dot11[22]) | (uint16_t(dot11[23]) << 8)) >> 4)
         : uint16_t(swSeq_.fetch_add(1, std::memory_order_relaxed) & 0x0FFFu);
 
-    std::vector<uint8_t> pkt(kTxDescSize + len, 0);
+    uint8_t stackBuf[kTxDescSize + 2048];
+    std::vector<uint8_t> heapBuf;
+    const size_t totalLen = kTxDescSize + len;
+    uint8_t* pkt = stackBuf;
+    if (totalLen > sizeof(stackBuf)) {
+        heapBuf.assign(totalLen, 0);
+        pkt = heapBuf.data();
+    } else {
+        std::memset(pkt, 0, kTxDescSize);
+    }
     // W0: txpktsize[15:0] | offset[23:16]=48 | bmc/noAck[24] | LS[26]=1 | DISQSELSEQ[31]=1 (SW manages seq)
     uint32_t w0 = uint32_t(len & 0xFFFFu) | (kTxDescSize << 16) | (1u << 26) | (1u << 31);
     if (bmc || noAck) w0 |= (1u << 24);
-    WriteLe32(pkt.data() + 0, w0);
+    WriteLe32(pkt + 0, w0);
 
     // W1: MACID[6:0]=0 | QSEL[12:8] | RATE_ID[20:16] | SEC_TYPE[23:22]=0 (SW CCMP)
-    WriteLe32(pkt.data() + 4, (uint32_t(qsel & 0x1Fu) << 8) | (uint32_t(rateId & 0x1Fu) << 16));
+    WriteLe32(pkt + 4, (uint32_t(qsel & 0x1Fu) << 8) | (uint32_t(rateId & 0x1Fu) << 16));
 
     // W3: USE_RATE[8]=1 | DISDATAFB[10]=(noAck/bmc?1:0)
     uint32_t w3 = (1u << 8);
     if (noAck || bmc) w3 |= (1u << 10);
-    WriteLe32(pkt.data() + 12, w3);
+    WriteLe32(pkt + 12, w3);
 
     // W4: DATARATE[6:0] | RTY_LMT_EN[17] | DATA_RTY_LMT[23:18]
     // For noAck unicast frames (e.g. WoWL wake bursts to a sleeping peer that cannot ACK),
-    // cap hardware retries to 0 via RTY_LMT_EN=1, DATA_RTY_LMT=0 so the chip never stalls
-    // retrying 48x (REG_RETRY_LIMIT=0x3030) and overflowing the VO USB bulk pipe.
+    // cap hardware retries to 0 via RTY_LMT_EN=1, DATA_RTY_LMT=0 so the chip never stalls.
     uint32_t w4 = uint32_t(rate & 0x7Fu);
     if (noAck) w4 |= (1u << 17);
-    WriteLe32(pkt.data() + 16, w4);
+    WriteLe32(pkt + 16, w4);
 
     // W5: DATA_BW[6:5] = curBw_ (for HT highRate frames)
-    if (highRate && curBw_ == 1) WriteLe32(pkt.data() + 20, 1u << 5);
+    if (highRate && curBw_ == 1) WriteLe32(pkt + 20, 1u << 5);
 
     // W8: EN_HWSEQ[15]=0 (we manage 802.11 seq numbers cleanly in SoftAP / SW)
-    WriteLe32(pkt.data() + 32, 0);
+    WriteLe32(pkt + 32, 0);
     // W9: SW_SEQ[23:12]
-    WriteLe32(pkt.data() + 36, uint32_t(seq) << 12);
+    WriteLe32(pkt + 36, uint32_t(seq) << 12);
 
-    FillTxDescChecksum(pkt.data());
-    std::memcpy(pkt.data() + kTxDescSize, dot11, len);
+    FillTxDescChecksum(pkt);
+    std::memcpy(pkt + kTxDescSize, dot11, len);
 
     const uint8_t pipe = PipeForQsel(qsel);
-    return usb_.BulkWrite(pipe, pkt.data(), uint32_t(pkt.size()), 100) == int(pkt.size());
+    return usb_.BulkWrite(pipe, pkt, uint32_t(totalLen), 100) == int(totalLen);
 }
 
 void Rtw8822buDevice::SetRxCallback(RxCallback cb) {
@@ -1461,14 +1469,20 @@ void Rtw8822buDevice::SetRxCallback(RxCallback cb) {
 void Rtw8822buDevice::RxLoop() {
     host::SetThreadName("USB-WiFi-RX");
     host::SetThreadInteractive();
-    std::vector<uint8_t> buf(16384);
-    while (!stopRx_.load(std::memory_order_acquire) && usb_.IsOpen()) {
-        const int n = usb_.BulkRead(pipeIn_, buf.data(), uint32_t(buf.size()), 50);
-        if (n <= 0) continue;
+
+    // Keep 8 x 16 KB Bulk-IN URBs continuously queued in the USB host controller so RTL8822BU's
+    // 24 KB hardware RX FIFO never overflows during 60 fps Wii U H.264 A-MPDU bursts.
+    usb_.RunBulkInLoop(pipeIn_, 8, 16384, stopRx_, [this](const uint8_t* data, size_t n) {
+        RxCallback cb;
+        {
+            std::lock_guard<std::mutex> lk(rxCbMutex_);
+            cb = rxCb_;
+        }
+        if (!cb) return;
 
         size_t pos = 0;
-        while (pos + kRxDescSize <= size_t(n)) {
-            const uint8_t* desc = buf.data() + pos;
+        while (pos + kRxDescSize <= n) {
+            const uint8_t* desc = data + pos;
             const uint32_t w0 = ReadLe32(desc + 0);
             const uint32_t w2 = ReadLe32(desc + 8);
             const uint32_t w3 = ReadLe32(desc + 12);
@@ -1485,7 +1499,7 @@ void Rtw8822buDevice::RxLoop() {
 
             const size_t pktOff = kRxDescSize + drvInfoSz + shift;
             const size_t total  = pktOff + pktLen;
-            if (pktLen == 0 || pos + total > size_t(n)) break;
+            if (pktLen == 0 || pos + total > n) break;
 
             if (!isC2h && !crcErr && pktLen > 14) {
                 RadioRxMeta meta;
@@ -1496,19 +1510,14 @@ void Rtw8822buDevice::RxLoop() {
                     const uint8_t pwdb = desc[kRxDescSize + shift + 1];
                     meta.rssi = int8_t(int(pwdb) - 110);
                 }
-                RxCallback cb;
-                {
-                    std::lock_guard<std::mutex> lk(rxCbMutex_);
-                    cb = rxCb_;
-                }
                 // Strip trailing 4-byte 802.11 FCS if present (pktLen includes 4-byte FCS on RTL8822B)
                 const size_t frameLen = pktLen > 4 ? pktLen - 4 : pktLen;
-                if (cb && frameLen >= 10) cb(desc + pktOff, frameLen, meta);
+                if (frameLen >= 10) cb(desc + pktOff, frameLen, meta);
             }
 
             pos += (total + 7u) & ~size_t(7u); // 8-byte aligned aggregation boundary
         }
-    }
+    });
 }
 
 bool Rtw8822buDevice::Open(const std::string& firmwareDir, std::string& error) {
@@ -1549,7 +1558,7 @@ bool Rtw8822buDevice::Open(const std::string& firmwareDir, std::string& error) {
     PhyInit();
     // Re-apply RCR, RX filters, and TX retry limit after kMacTable (which resets 0x0608..0x0609 to 0x220E)
     // Accept Mgmt (RXFLTMAP0=0xFFFF), PS-Poll/BAR Control (RXFLTMAP1=0x0480), Data (RXFLTMAP2=0xFFFF)
-    Write16(0x042A, 0x3030u); // REG_RETRY_LIMIT: SRL=48, LRL=48 (standard AP retry budget for lossless streaming)
+    Write16(0x042A, 0x0707u); // REG_RETRY_LIMIT: SRL=7, LRL=7 (low-latency real-time HID/audio budget; avoids HOL stalls)
     Write32(REG_SIFS, 0x10100E0Au); // Restore SIFS after kMacTable (5 GHz OFDM SIFS = 16 us)
     // Linux rtw88 RCR: APP_FCS|APP_MIC|APP_ICV|APP_PHYSTS|VHT_DACK|PKTCTL_DLEN|HTC_LOC_CTRL|AB|AM|APM|AAP
     // (Critically: NO BIT_TA_BCN (BIT 11) and NO BIT_CBSSID_BCN (BIT 7), which otherwise drop all AP beacons!)

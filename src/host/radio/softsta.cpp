@@ -1019,7 +1019,7 @@ void SoftSta::HandleRxFrame(const uint8_t* frame, size_t len, const RadioRxMeta&
     uint64_t beaconTsfOut = 0;
 
     {
-        std::lock_guard<std::mutex> lk(mutex_);
+        std::unique_lock<std::mutex> lk(mutex_);
 
         if (state_ == State::Scanning) {
             if (type == 0 && (sub == 8 || sub == 5)) { // Beacon or Probe Response
@@ -1107,16 +1107,25 @@ void SoftSta::HandleRxFrame(const uint8_t* frame, size_t len, const RadioRxMeta&
             lastRxTime_ = std::chrono::steady_clock::now();
             rssi_.store(meta.rssi, std::memory_order_relaxed);
 
-            const uint8_t* payload = frame + hdrLen;
-            size_t payloadLen = len - hdrLen;
-            std::vector<uint8_t> decrypted;
-
+            uint8_t decKey[16];
+            bool needDecrypt = false;
             if (prot) {
                 if (state_ != State::Authorized || !secured_) return;
                 const uint8_t* key = isBmc ? (hasGtk_ ? gtk_ : nullptr) : (ptk_ + 32);
                 if (!key) return;
-                uint64_t pn = 0;
-                if (!crypto::CcmpDecrypt(key, frame, len, hdrLen, pn, decrypted)) {
+                std::memcpy(decKey, key, 16);
+                needDecrypt = true;
+            }
+
+            // Perform AES-128-CCM decryption outside SoftSta::mutex_ so outgoing HID/touch TX frames
+            // on USB-WiFi-TX never contend with incoming 1500-byte video packet decryption.
+            std::vector<uint8_t> decrypted;
+            uint64_t pn = 0;
+            if (needDecrypt) {
+                lk.unlock();
+                const bool decOk = crypto::CcmpDecrypt(decKey, frame, len, hdrLen, pn, decrypted);
+                lk.lock();
+                if (!decOk) {
                     static std::atomic<int> decFailLogs{0};
                     if (decFailLogs.fetch_add(1) < 12) {
                         std::printf("[SoftSTA] CCMP decrypt FAIL fc=0x%04x tid=%u bmc=%d len=%zu\n",
@@ -1124,11 +1133,13 @@ void SoftSta::HandleRxFrame(const uint8_t* frame, size_t len, const RadioRxMeta&
                     }
                     return;
                 }
+                if (state_ != State::Authorized || !secured_) return;
                 ReplayWindow& win = isBmc ? groupRxWin_ : rxWin_[rxTid];
                 if (!win.Accept(pn)) return;
-                payload = decrypted.data();
-                payloadLen = decrypted.size();
             }
+
+            const uint8_t* payload = needDecrypt ? decrypted.data() : (frame + hdrLen);
+            const size_t payloadLen = needDecrypt ? decrypted.size() : (len - hdrLen);
 
             auto emitLlcPayload = [&](const uint8_t da[6], const uint8_t sa[6], const uint8_t* llc, size_t llcLen) {
                 if (llcLen < 8 || std::memcmp(llc, kLlcSnap, 6) != 0) return;
@@ -1193,14 +1204,17 @@ bool SoftSta::SendEthernet(const uint8_t* ethFrame, size_t len) {
     plain[7] = ethFrame[13];
     if (bodyLen) std::memcpy(plain.data() + 8, body, bodyLen);
 
-    std::vector<uint8_t> frame;
+    uint8_t hdr[26] = {};
+    uint8_t txKey[16] = {};
+    uint64_t pn = 0;
+    bool secured = false;
     RadioDevice* radio = nullptr;
     {
         std::lock_guard<std::mutex> lk(mutex_);
         if (!radio_ || state_ != State::Authorized) return false;
         radio = radio_;
+        secured = secured_;
 
-        uint8_t hdr[26] = {};
         hdr[0] = 0x88u; // QoS Data
         hdr[1] = 0x01u; // ToDS = 1
         std::memcpy(hdr + 4, bssid_, 6);   // A1 = BSSID
@@ -1211,16 +1225,22 @@ bool SoftSta::SendEthernet(const uint8_t* ethFrame, size_t len) {
         hdr[23] = uint8_t((seq >> 8) & 0xFFu);
         hdr[24] = tid;
 
-        if (secured_) {
-            const uint64_t pn = txPn_++;
-            if (!crypto::CcmpEncrypt(ptk_ + 32, 0u, pn, hdr, sizeof(hdr), plain.data(), plain.size(), frame)) {
-                return false;
-            }
-        } else {
-            frame.resize(sizeof(hdr) + plain.size());
-            std::memcpy(frame.data(), hdr, sizeof(hdr));
-            std::memcpy(frame.data() + sizeof(hdr), plain.data(), plain.size());
+        if (secured) {
+            pn = txPn_++;
+            std::memcpy(txKey, ptk_ + 32, 16);
         }
+    }
+
+    // Encrypt outside SoftSta::mutex_ so TX never blocks RX beacon/video processing.
+    std::vector<uint8_t> frame;
+    if (secured) {
+        if (!crypto::CcmpEncrypt(txKey, 0u, pn, hdr, sizeof(hdr), plain.data(), plain.size(), frame)) {
+            return false;
+        }
+    } else {
+        frame.resize(sizeof(hdr) + plain.size());
+        std::memcpy(frame.data(), hdr, sizeof(hdr));
+        std::memcpy(frame.data() + sizeof(hdr), plain.data(), plain.size());
     }
 
     return radio->TxFrame(frame.data(), frame.size(), q, false, highRate);

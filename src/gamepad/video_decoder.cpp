@@ -64,7 +64,26 @@ struct VideoDecoder::Impl {
         PutBits(sps, 1, 1);                   /* frames only */
         PutBits(sps, 1, 1);
         PutBits(sps, 1, 1); PutUe(sps, 0); PutUe(sps, (864 - PIC_W) / 2); PutUe(sps, 0); PutUe(sps, 0);   /* shown 854 wide */
-        PutBits(sps, 0, 1);
+        /* VUI parameters: declare 0 reorder frames and 1 DPB buffer so every H.264 decoder
+           (Android MediaCodec / libavc, Qualcomm hardware, FFmpeg) outputs each frame immediately
+           with zero reorder-buffer delay instead of buffering 16 frames (~267 ms). */
+        PutBits(sps, 1, 1);              /* vui_parameters_present_flag = 1 */
+        PutBits(sps, 0, 1);              /* aspect_ratio_info_present_flag = 0 */
+        PutBits(sps, 0, 1);              /* overscan_info_present_flag = 0 */
+        PutBits(sps, 0, 1);              /* video_signal_type_present_flag = 0 */
+        PutBits(sps, 0, 1);              /* chroma_loc_info_present_flag = 0 */
+        PutBits(sps, 0, 1);              /* timing_info_present_flag = 0 */
+        PutBits(sps, 0, 1);              /* nal_hrd_parameters_present_flag = 0 */
+        PutBits(sps, 0, 1);              /* vcl_hrd_parameters_present_flag = 0 */
+        PutBits(sps, 0, 1);              /* pic_struct_present_flag = 0 */
+        PutBits(sps, 1, 1);              /* bitstream_restriction_flag = 1 */
+        PutBits(sps, 1, 1);              /* motion_vectors_over_pic_boundaries_flag = 1 */
+        PutUe(sps, 0);                   /* max_bytes_per_pic_denom = 0 */
+        PutUe(sps, 0);                   /* max_bits_per_mb_denom = 0 */
+        PutUe(sps, 16);                  /* log2_max_mv_length_horizontal = 16 */
+        PutUe(sps, 16);                  /* log2_max_mv_length_vertical = 16 */
+        PutUe(sps, 0);                   /* max_num_reorder_frames = 0 */
+        PutUe(sps, 1);                   /* max_dec_frame_buffering = 1 */
         PutTrailing(sps);
         PutBits(pps, 0x68, 8);
         PutUe(pps, 0); PutUe(pps, 0);
@@ -278,11 +297,12 @@ struct VideoDecoder::Impl {
         }
         rp = end;
         bool idr = first_pic, ok = n > 0;
+        first_pic = false;
         if (ok) {
             if (idr) { frame_num = 0; idr_id++; } else frame_num++;
             ok = Decode(buf, n, idr);
         }
-        if (ok) { first_pic = false; n_pictures++; events |= 1; }
+        if (ok) { n_pictures++; events |= 1; }
         else { n_errors++; events |= 2; }
         if (trace && (idr || !ok || n_pictures % 600 == 0)) fprintf(stderr, "[vdec] picture %lu%s, %zu bytes%s\n", n_pictures, idr ? " (key)" : "", n, ok ? "" : ": not decoded");
         UpdateInterrupt();

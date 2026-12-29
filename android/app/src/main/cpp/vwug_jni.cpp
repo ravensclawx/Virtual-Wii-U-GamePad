@@ -11,6 +11,7 @@
 #include "gamepad/gamepad.h"
 #include "gamepad/ir_device.h"
 #include "gamepad/nfc_device.h"
+#include "host/platform.h"
 #include "host/radio/usb_sta_bridge.h"
 #include "host/radio/usb_transport.h"
 #include "provision/gamepad_provisioner.h"
@@ -344,22 +345,58 @@ struct AndroidAudio {
     }
 };
 
-// ---- Surface renderer (ANativeWindow 854x480 RGBA_8888)
+// ---- Event-driven Surface renderer (ANativeWindow 854x480 RGBA_8888)
+// Runs on its own high-priority native thread woken directly by gamepad::WaitForScreen(),
+// eliminating both 16 ms UI-thread polling jitter and main-thread stalls during touch input.
 struct AndroidDisplay {
     std::mutex mu;
     ANativeWindow* window = nullptr;
     uint64_t lastGen = UINT64_MAX;
     bool lastPowered = false;
     std::vector<uint8_t> rgba = std::vector<uint8_t>(size_t(gamepad::kScreenWidth) * gamepad::kScreenHeight * 4);
+    std::atomic<bool> stopThread{false};
+    std::thread renderThread;
+
+    void StartThreadLocked() {
+        if (renderThread.joinable()) return;
+        stopThread.store(false, std::memory_order_release);
+        renderThread = std::thread([this] {
+            host::SetThreadName("VWUG-Display");
+            host::SetThreadInteractive();
+            while (!stopThread.load(std::memory_order_acquire)) {
+                uint64_t gen;
+                {
+                    std::lock_guard<std::mutex> lk(mu);
+                    gen = lastGen;
+                }
+                if (gamepad::WaitForScreen(gen, 50)) {
+                    Blit(false);
+                }
+            }
+        });
+    }
+
+    void StopThread() {
+        stopThread.store(true, std::memory_order_release);
+        if (renderThread.joinable()) renderThread.join();
+    }
 
     void SetWindow(ANativeWindow* win) {
-        std::lock_guard<std::mutex> lk(mu);
-        if (window) ANativeWindow_release(window);
-        window = win;
-        lastGen = UINT64_MAX;
-        if (window) {
-            ANativeWindow_setBuffersGeometry(window, gamepad::kScreenWidth, gamepad::kScreenHeight,
-                                             WINDOW_FORMAT_RGBA_8888);
+        if (!win) StopThread();
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            if (window) ANativeWindow_release(window);
+            window = win;
+            lastGen = UINT64_MAX;
+            if (window) {
+                ANativeWindow_setBuffersGeometry(window, gamepad::kScreenWidth, gamepad::kScreenHeight,
+                                                 WINDOW_FORMAT_RGBA_8888);
+            }
+        }
+        if (win) {
+            Blit(true);
+            std::lock_guard<std::mutex> lk(mu);
+            if (window) StartThreadLocked();
         }
     }
 
@@ -564,7 +601,6 @@ JNIEXPORT void JNICALL
 Java_com_virtualwiiu_gamepad_NativeBridge_nativeSetSurface(JNIEnv* env, jobject, jobject surface) {
     ANativeWindow* win = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
     gDisplay.SetWindow(win);
-    if (win) gDisplay.Blit(true);
 }
 
 JNIEXPORT void JNICALL

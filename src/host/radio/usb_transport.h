@@ -1,7 +1,9 @@
 #pragma once
 // USB host transport for userspace USB Wi-Fi radio drivers (libusb): talks directly to a vendor-specific
 // USB adapter, with the operating system's own driver detached while it is open.
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -69,6 +71,12 @@ public:
     // Synchronous timed bulk transfers. Returns bytes transferred (>= 0), 0 on timeout, < 0 on hard error/disconnect.
     int BulkRead(uint8_t pipeRef, void* buf, uint32_t len, uint32_t timeoutMs = 100);
     int BulkWrite(uint8_t pipeRef, const void* buf, uint32_t len, uint32_t timeoutMs = 100);
+    // Asynchronous multi-URB Bulk-IN streaming loop. Keeps `numTransfers` URBs continuously queued on the USB
+    // host controller so the adapter's hardware RX FIFO never overflows during high-rate 5 GHz video bursts.
+    // `onPacket` is invoked outside libusb's event lock, so it may safely trigger BulkWrite/ControlWrite.
+    void RunBulkInLoop(uint8_t pipeRef, int numTransfers, uint32_t bufSize,
+                       const std::atomic<bool>& stopFlag,
+                       const std::function<void(const uint8_t* data, size_t len)>& onPacket);
     bool ClearPipeStall(uint8_t pipeRef);
     void AbortPipe(uint8_t pipeRef);
 

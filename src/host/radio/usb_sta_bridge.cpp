@@ -253,7 +253,7 @@ bool UsbStaBridge::SendEthernet(const uint8_t* ethFrame, size_t len) {
     if (!Active() || !ethFrame || len < 14) return false;
     {
         std::lock_guard<std::mutex> lk(txMutex_);
-        if (txStop_ || txQueue_.size() >= 256) return false;
+        if (txStop_ || txQueue_.size() >= 64) return false;
         txQueue_.emplace_back(ethFrame, ethFrame + len);
     }
     txCv_.notify_one();

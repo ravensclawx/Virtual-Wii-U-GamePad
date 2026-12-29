@@ -251,13 +251,13 @@ class MainActivity : ComponentActivity() {
         var touchControls by touchControlsState
         var volume by volumeState
 
-        // 60 Hz display pump + 2 Hz host state / rumble / camera / mic sync
+        // 20 Hz rumble + 2 Hz host state / camera / mic sync (display blitting runs on a
+        // dedicated event-driven native thread woken immediately when LVC_ publishes a frame).
         LaunchedEffect(Unit) {
             var tick = 0
             var keepScreenOn = false
             while (true) {
-                bridge.nativeTickDisplay()
-                if (tick % 30 == 0) {
+                if (tick % 10 == 0) {
                     hostSensors.syncHostPowerAndAudio()
                     val st = bridge.pollStatus()
                     statusState.value = st
@@ -288,7 +288,7 @@ class MainActivity : ComponentActivity() {
                     hostSensors.setRumble(statusState.value.rumbling)
                 }
                 tick++
-                delay(16L)
+                delay(50L)
             }
         }
 

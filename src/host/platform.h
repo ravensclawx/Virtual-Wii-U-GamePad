@@ -30,6 +30,8 @@
 #else
 #include <linux/fs.h>
 #include <sched.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
 #endif
 #endif
 
@@ -134,7 +136,11 @@ inline void SetThreadInteractive() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 #elif defined(__APPLE__)
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-#elif defined(__linux__) && !defined(__ANDROID__)
+#elif defined(__ANDROID__)
+    ::setpriority(PRIO_PROCESS, 0, -8);
+    ::prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
+#elif defined(__linux__)
+    ::prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
     const auto& t = detail::Topology();
     if (t.hasHetero) pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &t.all);
 #endif
@@ -145,7 +151,11 @@ inline void SetThreadPerformance() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 #elif defined(__APPLE__)
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-#elif defined(__linux__) && !defined(__ANDROID__)
+#elif defined(__ANDROID__)
+    ::setpriority(PRIO_PROCESS, 0, -10);
+    ::prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
+#elif defined(__linux__)
+    ::prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
     const auto& t = detail::Topology();
     if (t.hasHetero) pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &t.perf);
 #endif

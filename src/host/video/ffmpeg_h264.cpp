@@ -1,6 +1,10 @@
 #include "host/video/ffmpeg_h264.h"
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/frame.h>
@@ -46,6 +50,9 @@ struct FfH264::Impl {
         pkt = av_packet_alloc();
         frame = av_frame_alloc();
         held = av_frame_alloc();
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_INFO, "VWUG-H264", "Opened zero-latency FFmpeg H.264 decoder (NEON, 0-frame lag)");
+#endif
         return pkt && frame && held;
     }
     void Close() {
@@ -68,6 +75,9 @@ void FfH264::Append(std::vector<uint8_t>& out, const uint8_t* nal, size_t n) {
 
 bool FfH264::Decode(const uint8_t* annexB, size_t n, Frame& out) {
     if (!impl_->Open()) return false;
+#ifdef __ANDROID__
+    const auto t0 = std::chrono::steady_clock::now();
+#endif
     Impl& d = *impl_;
     av_packet_unref(d.pkt);
     if (av_new_packet(d.pkt, int(n)) < 0) return false;
@@ -86,6 +96,16 @@ bool FfH264::Decode(const uint8_t* annexB, size_t n, Frame& out) {
     out.width = uint32_t(d.ctx->width ? d.ctx->width : f.width);
     out.height = uint32_t(d.ctx->height ? d.ctx->height : f.height);
     out.y = f.data[0]; out.yStride = f.linesize[0];
+#ifdef __ANDROID__
+    if (d.allocations <= 5 || (d.allocations % 600) == 0) {
+        const auto dtUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                              std::chrono::steady_clock::now() - t0).count();
+        __android_log_print(ANDROID_LOG_INFO, "VWUG-H264",
+                            "FFmpeg frame #%llu: %ux%u decode=%.2f ms (0-frame lag)",
+                            static_cast<unsigned long long>(d.allocations),
+                            out.width, out.height, dtUs / 1000.0);
+    }
+#endif
     switch (f.format) {
     case AV_PIX_FMT_YUV420P: case AV_PIX_FMT_YUVJ420P:
         out.u = f.data[1]; out.uStride = f.linesize[1]; out.v = f.data[2]; out.vStride = f.linesize[2];

@@ -110,9 +110,20 @@ add_library(vwug_core STATIC
 )
 
 if(ANDROID)
-    target_sources(vwug_core PRIVATE
-        src/host/video/mediacodec_h264.cpp
-    )
+    # Prefer minimal static FFmpeg H.264 decoder (tools/build_ffmpeg_h264_android.sh) for true 0-frame
+    # synchronous decode (~0.3 ms on ARM64 NEON); fall back to Android NDK AMediaCodec otherwise.
+    set(VWUG_FFMPEG_H264_DIR "${CMAKE_SOURCE_DIR}/build/ffmpeg-h264-android-arm64" CACHE PATH "Minimal FFmpeg H.264 decoder for Android arm64-v8a")
+    if(EXISTS "${VWUG_FFMPEG_H264_DIR}/lib/libavcodec.a" AND EXISTS "${VWUG_FFMPEG_H264_DIR}/lib/libavutil.a")
+        message(STATUS "Android H.264 decoder: zero-latency FFmpeg libavcodec at ${VWUG_FFMPEG_H264_DIR}")
+        target_sources(vwug_core PRIVATE src/host/video/ffmpeg_h264.cpp)
+        target_include_directories(vwug_core PRIVATE "${VWUG_FFMPEG_H264_DIR}/include")
+        target_link_libraries(vwug_core PUBLIC
+            "${VWUG_FFMPEG_H264_DIR}/lib/libavcodec.a"
+            "${VWUG_FFMPEG_H264_DIR}/lib/libavutil.a")
+    else()
+        message(STATUS "Android H.264 decoder: AMediaCodec fallback (run tools/build_ffmpeg_h264_android.sh for 0-frame FFmpeg decode)")
+        target_sources(vwug_core PRIVATE src/host/video/mediacodec_h264.cpp)
+    endif()
 else()
     target_sources(vwug_core PRIVATE
         src/host/video/ffmpeg_h264.cpp

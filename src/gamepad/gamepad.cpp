@@ -16,9 +16,14 @@
 #include "host/radio/usb_sta_bridge.h"
 #include "provision/tvcode_builder.h"
 #include <algorithm>
-#include <cmath>
 #include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
 #include <cstdio>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -48,13 +53,15 @@ std::thread g_thread; bool g_started = false;
 std::atomic<bool> g_stop{ false }, g_nfcChanged{ false };
 std::atomic<int> g_special{ -1 };
 std::atomic<unsigned long long> g_cycles{ 0 };
-std::mutex g_lock;                      // guards: g_want, g_screen, g_nfcDevice, g_status
+std::mutex g_lock;                      // guards: g_want, g_nfcDevice, g_status
+std::mutex g_screenLock;                // guards: g_screen, g_screenPowered (decoupled from input/status)
+std::condition_variable g_screenCv;
 UicInput g_want;
 Status g_status;
 int g_activeBootMode = 0;
 std::atomic<uint64_t> g_screenGeneration{0};
-bool g_screenPowered = false; // Published with g_screen under g_lock.
-uint8_t g_screen[kScreenWidth * kScreenHeight * 4];
+bool g_screenPowered = false; // Published with g_screen under g_screenLock.
+std::vector<uint8_t> g_screen(kScreenWidth * kScreenHeight * 4);
 
 // the loudspeaker: one writer (the GamePad's thread), one reader (the host's audio callback)
 constexpr unsigned kSpeakerFrames = 16384;
@@ -159,15 +166,16 @@ void KeepPace(long long cycles) {
                 lo = 1e18; hi = -1e18; trueHi = -1e18; next = host + 1e6;
             }
         }
-        if (trueBehind > 200000) {
-            // Fell far behind the console's live clock (e.g. host stall or camera open): snap clock forward
-            // and let station.Poll() drain the backlog immediately instead of lagging permanently behind.
+        // On real USB Wi-Fi (`latest == 0`), keep emulated time tightly locked within 35 ms (~2 frames)
+        // of the live Wii U AP TSF clock so a brief host stall never locks in permanent 100+ ms latency.
+        const double maxLagUs = latest ? 200000.0 : 35000.0;
+        if (trueBehind > maxLagUs) {
             const uint64_t snap = latest ? latest : at;
             pc.airOff = emu - double(snap);
             sta.Horizon(snap);
             sta.Poll();
             fresh = true;
-        } else if (behind > 200000) {
+        } else if (behind > maxLagUs) {
             pc.airOff = emu - double(at);
             fresh = true;
         }
@@ -324,19 +332,53 @@ void TakeScreen() {
     }
     ceiling += (want - ceiling) * 0.1f;
     const uint32_t top = uint32_t(ceiling + 0.5f);
-    std::lock_guard<std::mutex> hold(g_lock);
-    for (int i = 0; i < kScreenWidth * kScreenHeight; i++) {         // 0xAARRGGBB -> R G B A
-        const uint32_t c = fb[i]; uint8_t* o = &g_screen[i * 4];
-        const uint32_t r = std::min(c >> 16 & 0xff, top), g = std::min(c >> 8 & 0xff, top), b = std::min(c & 0xff, top);
-        o[0] = uint8_t((r * k) >> 8); o[1] = uint8_t((g * k) >> 8); o[2] = uint8_t((b * k) >> 8); o[3] = 0xff;
+    // Convert outside any lock and swap into g_screen in O(1) so SetInput()/Screen() never stall.
+    static std::vector<uint8_t> staging(kScreenWidth * kScreenHeight * 4);
+    constexpr int kPixels = kScreenWidth * kScreenHeight;
+    if (k == 256u && top >= 255u) {
+        const uint8_t* src = reinterpret_cast<const uint8_t*>(fb.data());
+        uint8_t* dst = staging.data();
+        int i = 0;
+#if defined(__aarch64__)
+        const uint8x16_t v255 = vdupq_n_u8(255);
+        for (; i + 16 <= kPixels; i += 16) {
+            uint8x16x4_t bgra = vld4q_u8(src + i * 4);
+            uint8x16x4_t rgba;
+            rgba.val[0] = bgra.val[2]; // R
+            rgba.val[1] = bgra.val[1]; // G
+            rgba.val[2] = bgra.val[0]; // B
+            rgba.val[3] = v255;        // A
+            vst4q_u8(dst + i * 4, rgba);
+        }
+#endif
+        for (; i < kPixels; i++) {
+            const uint32_t c = fb[i];
+            uint8_t* o = dst + i * 4;
+            o[0] = uint8_t((c >> 16) & 0xff);
+            o[1] = uint8_t((c >> 8) & 0xff);
+            o[2] = uint8_t(c & 0xff);
+            o[3] = 0xff;
+        }
+    } else {
+        uint8_t* dst = staging.data();
+        for (int i = 0; i < kPixels; i++) {         // 0xAARRGGBB -> R G B A
+            const uint32_t c = fb[i]; uint8_t* o = dst + i * 4;
+            const uint32_t r = std::min(c >> 16 & 0xff, top), g = std::min(c >> 8 & 0xff, top), b = std::min(c & 0xff, top);
+            o[0] = uint8_t((r * k) >> 8); o[1] = uint8_t((g * k) >> 8); o[2] = uint8_t((b * k) >> 8); o[3] = 0xff;
+        }
     }
-    g_screenPowered = !g_on->uic.poweredOff;
-    g_screenGeneration.fetch_add(1, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> hold(g_screenLock);
+        g_screen.swap(staging);
+        g_screenPowered = !g_on->uic.poweredOff;
+        g_screenGeneration.fetch_add(1, std::memory_order_release);
+    }
+    g_screenCv.notify_all();
 }
 
 void Thread() {
     host::SetThreadName("GamePad");
-    host::SetThreadInteractive();
+    host::SetThreadPerformance();
     // The person switches the GamePad on a little after the console (g_onAfter, seconds of the console's time).
     // Why not at the same moment: this model of the GamePad is ready to join 0.6 s after its power comes on, far
     // sooner than a real one (flash reads, the Wi-Fi chip's start-up and its joining take no time here), and the
@@ -491,6 +533,7 @@ bool Start(const std::string& dir, bool realtime, double onAfter, std::string& e
 void Stop() {
     if (!g_started) return;
     g_stop.store(true);
+    g_screenCv.notify_all();
     g_thread.join();
     g_started = false;
     g_flash.Save();
@@ -591,9 +634,18 @@ std::shared_ptr<NfcDevice> GetNfcDevice() {
 
 uint64_t ScreenGeneration() { return g_screenGeneration.load(std::memory_order_acquire); }
 
+bool WaitForScreen(uint64_t afterGeneration, int timeoutMs) {
+    if (g_screenGeneration.load(std::memory_order_acquire) != afterGeneration) return true;
+    std::unique_lock<std::mutex> hold(g_screenLock);
+    return g_screenCv.wait_for(hold, std::chrono::milliseconds(timeoutMs), [&] {
+        return g_stop.load(std::memory_order_relaxed) ||
+               g_screenGeneration.load(std::memory_order_acquire) != afterGeneration;
+    }) && g_screenGeneration.load(std::memory_order_acquire) != afterGeneration;
+}
+
 bool Screen(uint8_t* rgba) {
-    std::lock_guard<std::mutex> hold(g_lock);
-    std::memcpy(rgba, g_screen, sizeof g_screen);
+    std::lock_guard<std::mutex> hold(g_screenLock);
+    std::memcpy(rgba, g_screen.data(), g_screen.size());
     return g_screenPowered;
 }
 

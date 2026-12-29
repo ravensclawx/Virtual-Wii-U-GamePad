@@ -7,7 +7,9 @@
 // the path from the root (so a saved UsbWifiLocation keeps meaning one socket on this host).
 #include "host/radio/usb_transport.h"
 #include <libusb.h>
+#include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 
 namespace host::radio {
@@ -332,6 +334,137 @@ bool UsbTransport::ClearPipeStall(uint8_t pipeRef) {
     if (!IsOpen() || pipeRef == 0) return false;
     const UsbPipeInfo* p = impl_->Pipe(pipeRef);
     return p && libusb_clear_halt(impl_->handle, p->epAddr) == 0;
+}
+
+void UsbTransport::RunBulkInLoop(uint8_t pipeRef, int numTransfers, uint32_t bufSize,
+                                 const std::atomic<bool>& stopFlag,
+                                 const std::function<void(const uint8_t* data, size_t len)>& onPacket) {
+    if (!IsOpen() || pipeRef == 0 || numTransfers <= 0 || bufSize == 0) return;
+    libusb_context* ctx = Context();
+    const UsbPipeInfo* p = impl_->Pipe(pipeRef);
+    if (!ctx || !p) return;
+
+    struct AsyncLoopState {
+        std::atomic<bool> stopping{false};
+        std::atomic<bool> fatal{false};
+        std::atomic<bool> stalled{false};
+        std::atomic<int> inFlight{0};
+        std::mutex pktMu;
+        std::vector<std::vector<uint8_t>> readyPkts;
+    };
+    struct Slot {
+        AsyncLoopState* state = nullptr;
+        libusb_transfer* xfer = nullptr;
+        std::vector<uint8_t> buf;
+        bool active = false;
+    };
+
+    AsyncLoopState state;
+    std::vector<Slot> slots(static_cast<size_t>(numTransfers));
+    const uint8_t epAddr = p->epAddr;
+
+    auto cb = [](libusb_transfer* xfer) LIBUSB_CALL {
+        auto* slot = static_cast<Slot*>(xfer->user_data);
+        AsyncLoopState* st = slot->state;
+        slot->active = false;
+
+        if ((xfer->status == LIBUSB_TRANSFER_COMPLETED || xfer->status == LIBUSB_TRANSFER_TIMED_OUT) &&
+            xfer->actual_length > 0) {
+            std::vector<uint8_t> copy(xfer->buffer, xfer->buffer + xfer->actual_length);
+            std::lock_guard<std::mutex> lk(st->pktMu);
+            if (st->readyPkts.size() < 256) st->readyPkts.push_back(std::move(copy));
+        }
+
+        if (xfer->status == LIBUSB_TRANSFER_NO_DEVICE) {
+            st->fatal.store(true, std::memory_order_release);
+            st->inFlight.fetch_sub(1, std::memory_order_acq_rel);
+            return;
+        }
+        if (xfer->status == LIBUSB_TRANSFER_STALL) {
+            st->stalled.store(true, std::memory_order_release);
+            st->inFlight.fetch_sub(1, std::memory_order_acq_rel);
+            return;
+        }
+        if (st->stopping.load(std::memory_order_acquire) ||
+            xfer->status == LIBUSB_TRANSFER_CANCELLED) {
+            st->inFlight.fetch_sub(1, std::memory_order_acq_rel);
+            return;
+        }
+
+        // Immediately resubmit so the USB host controller stays continuously fed with zero gaps.
+        if (libusb_submit_transfer(xfer) == 0) {
+            slot->active = true;
+        } else {
+            st->inFlight.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    };
+
+    for (auto& s : slots) {
+        s.state = &state;
+        s.buf.resize(bufSize);
+        s.xfer = libusb_alloc_transfer(0);
+        if (!s.xfer) continue;
+        libusb_fill_bulk_transfer(s.xfer, impl_->handle, epAddr,
+                                  s.buf.data(), int(bufSize), cb, &s, 50);
+        if (libusb_submit_transfer(s.xfer) == 0) {
+            s.active = true;
+            state.inFlight.fetch_add(1, std::memory_order_acq_rel);
+        } else {
+            libusb_free_transfer(s.xfer);
+            s.xfer = nullptr;
+        }
+    }
+
+    std::vector<std::vector<uint8_t>> batch;
+    batch.reserve(16);
+
+    while (!stopFlag.load(std::memory_order_acquire) && impl_->open &&
+           !state.fatal.load(std::memory_order_acquire) &&
+           state.inFlight.load(std::memory_order_acquire) > 0) {
+        timeval tv{0, 20000};
+        const int rc = libusb_handle_events_timeout_completed(ctx, &tv, nullptr);
+        if (rc < 0 && rc != LIBUSB_ERROR_INTERRUPTED) break;
+
+        if (state.stalled.exchange(false, std::memory_order_acq_rel)) {
+            libusb_clear_halt(impl_->handle, epAddr);
+            for (auto& s : slots) {
+                if (s.xfer && !s.active && !stopFlag.load(std::memory_order_acquire)) {
+                    if (libusb_submit_transfer(s.xfer) == 0) {
+                        s.active = true;
+                        state.inFlight.fetch_add(1, std::memory_order_acq_rel);
+                    }
+                }
+            }
+        }
+
+        batch.clear();
+        {
+            std::lock_guard<std::mutex> lk(state.pktMu);
+            if (!state.readyPkts.empty()) batch.swap(state.readyPkts);
+        }
+        for (const auto& pkt : batch) {
+            if (stopFlag.load(std::memory_order_acquire)) break;
+            onPacket(pkt.data(), pkt.size());
+        }
+    }
+
+    // Cancel and reap all remaining transfers before freeing buffers.
+    state.stopping.store(true, std::memory_order_release);
+    for (auto& s : slots) {
+        if (s.xfer && s.active) libusb_cancel_transfer(s.xfer);
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+    while (state.inFlight.load(std::memory_order_acquire) > 0 &&
+           std::chrono::steady_clock::now() < deadline) {
+        timeval tv{0, 10000};
+        libusb_handle_events_timeout_completed(ctx, &tv, nullptr);
+    }
+    for (auto& s : slots) {
+        if (s.xfer) {
+            libusb_free_transfer(s.xfer);
+            s.xfer = nullptr;
+        }
+    }
 }
 
 // libusb's synchronous transfers cannot be cancelled from another thread; a waiting transfer ends at its time
