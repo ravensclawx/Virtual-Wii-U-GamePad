@@ -42,10 +42,6 @@ bool g_paced = true;
 double g_onAfter = 0;
 int g_startMode = 0;
 bool g_startOff = false;
-uint8_t g_startSubParam0 = 0;
-
-constexpr int kSpecialQuickStart = 100;
-constexpr int kSpecialStandby = 101;
 
 std::thread g_thread; bool g_started = false;
 std::atomic<bool> g_stop{ false }, g_tagChanged{ false };
@@ -357,9 +353,6 @@ void Thread() {
             const double after = g_onAfter * 1e6, t0 = HostMicroseconds();
             while (!g_stop.load() && double(world_clock_us()) < after && !(world_clock_us() == 0 && HostMicroseconds() - t0 > 3e6)) NapMicroseconds(1000);
         }
-        std::memset(g_uicKeep.subParam, 0, sizeof g_uicKeep.subParam);
-        g_uicKeep.subParam[0] = g_startSubParam0;
-        g_uicKeep.standby = false;
         PowerOn(g_startMode);
     }
     long long cyc = 0, tvHeldUntil = 0, flashAt = 0;
@@ -369,31 +362,6 @@ void Thread() {
         Uic& uic = g_on->uic;
         { std::lock_guard<std::mutex> hold(g_lock); uic.input = g_want; }
         int sp = g_special.exchange(-1);
-        if (sp == kSpecialQuickStart) {
-            host::radio::UsbStaBridge::Instance().StopWakeListen();
-            usbWakeArmed = false;
-            std::memset(g_uicKeep.subParam, 0, sizeof g_uicKeep.subParam);
-            g_uicKeep.subParam[0] = 1;
-            g_uicKeep.standby = false;
-            uic.rebootRequest = Uic::kModeStandalone;
-            sp = -1;
-        } else if (sp == kSpecialStandby) {
-            if (!uic.poweredOff) {
-                g_on->soc.Radio().Radio().Leave();
-            }
-            const bool loadedWake = g_on->soc.Radio().LoadWakeMemory(g_dir + "/gamepad_wifi_memory.bin");
-            uint8_t dummyOwn[6], dummyFrom[6];
-            const bool hasFilter = loadedWake || g_on->soc.Radio().WakeFilter(dummyOwn, dummyFrom);
-            g_uicKeep.standby = hasFilter;
-            uic.poweredOff = true;
-            uic.rebootRequest = -1;
-            g_powerReleased = true;
-            usbWakeArmed = false;
-            std::fprintf(stderr, "[gamepad] entered %s\n",
-                         g_uicKeep.standby ? "stand-by (POWER opens Quick Start Menu; console WoWL wakes it)"
-                                           : "off (no saved WoWL wake memory; POWER turns it on)");
-            sp = -1;
-        }
         // The TV button on a GamePad that is running is a button like the others: a bit in the report, and the
         // firmware puts its TV Remote over the picture. Only a GamePad that is off is started by it, in TV
         // remote mode. (SYNC always restarts it, into pairing.)
@@ -491,11 +459,10 @@ uint16_t Stick(float v) { const int s = 0x800 + int(v * 0x7ff); return uint16_t(
 } // namespace
 
 bool Start(const std::string& dir, bool realtime, double onAfter, std::string& error,
-           int mode, bool startOff, uint8_t subParam0) {
+           int mode, bool startOff) {
     if (g_started) return true;
     g_startMode = mode;
     g_startOff = startOff;
-    g_startSubParam0 = subParam0;
     g_uicKeep = UicKeep{};
     g_special.store(-1);
     g_dir = dir;
@@ -586,8 +553,6 @@ void MotionAtRest() {
 
 void PressSync() { g_special.store(Uic::kModePairing); }
 void PressTv() { g_special.store(Uic::kModeTvRemote); }
-void PressQuickStart() { g_special.store(kSpecialQuickStart); }
-void EnterStandby() { g_special.store(kSpecialStandby); }
 
 // Both are bits of the button controller's input report, which the firmware reads (0x11830, 0x11ba0): byte 4
 // bit 5 for a plug in the headphone socket, bit 0 for the AC adapter. ASSUMPTIONS: the plug's kind (bits 3

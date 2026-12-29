@@ -159,34 +159,18 @@ void MainWindow::BuildMenus() {
 
     // GamePad
     QMenu* pad = bar->addMenu("&GamePad");
-    auto* pwr = pad->addAction("Tap Power (Wake / Quick Start)");
+    auto* pwr = pad->addAction("Tap Power");
     pwr->setShortcut(ctrl(Qt::Key_P));
     pwr->setShortcutContext(Qt::ApplicationShortcut);
     addAction(pwr);
     connect(pwr, &QAction::triggered, this, [this] { padPowerUntil_ = HostSeconds() + 0.25; });
 
-    auto* pwrHold = pad->addAction("Hold Power (Shut Down Wii U / Standby)");
+    auto* pwrHold = pad->addAction("Hold Power");
     pwrHold->setShortcut(ctrlShift(Qt::Key_P));
     pwrHold->setShortcutContext(Qt::ApplicationShortcut);
     addAction(pwrHold);
     connect(pwrHold, &QAction::triggered, this, [this] { padPowerUntil_ = HostSeconds() + 1.6; });
 
-    auto* qsm = pad->addAction("Open Quick Start Menu");
-    qsm->setShortcut(ctrlShift(Qt::Key_Q));
-    qsm->setShortcutContext(Qt::ApplicationShortcut);
-    addAction(qsm);
-    connect(qsm, &QAction::triggered, this, [this] {
-        gamepad::PressQuickStart();
-        UpdateStatusBar();
-    });
-
-    auto* standby = pad->addAction("Enter Standby (WoWL Listen)");
-    connect(standby, &QAction::triggered, this, [this] {
-        gamepad::EnterStandby();
-        UpdateStatusBar();
-    });
-
-    pad->addSeparator();
     auto* sync = pad->addAction("Press Sync (Pair with Wii U)");
     sync->setShortcut(ctrl(Qt::Key_Y));
     sync->setShortcutContext(Qt::ApplicationShortcut);
@@ -366,13 +350,12 @@ void MainWindow::ApplyConnection() {
     UpdateStatusBar();
 }
 
-bool MainWindow::StartGamepad(std::string& error, int mode, bool startOff, uint8_t subParam0) {
+bool MainWindow::StartGamepad(std::string& error, int mode, bool startOff) {
     startMode_ = mode;
     startOff_ = startOff;
-    startSubParam0_ = subParam0;
     const std::string padDir = (std::filesystem::path(dataFolder_) / "system" / "gamepad").string();
     ApplyConnection();
-    const bool ok = gamepad::Start(padDir, /*realtime=*/true, /*onAfter=*/0.0, error, mode, startOff, subParam0);
+    const bool ok = gamepad::Start(padDir, /*realtime=*/true, /*onAfter=*/0.0, error, mode, startOff);
     UpdateStatusBar();
     return ok;
 }
@@ -451,29 +434,17 @@ void MainWindow::UpdateStatusBar() {
     if (padSt.power == gamepad::PowerState::Standby) {
         if (wifiSt.active && (wifiSt.wakeListening || padSt.wakeListening)) {
             const uint8_t ch = wifiSt.wakeListening ? wifiSt.wakeChannel : padSt.wakeChannel;
-            connStatus_->setText(QString("Standby · WoWL Wake Listening (Ch %1) · Tap Power (%2+P) for Quick Start Menu")
-                .arg(ch).arg(kMod));
-            screen_->SetPowerOverlay(
-                "GamePad Standby (Quick Start Ready)",
-                QString("Listening for Wii U wake on Ch %1  ·  Press %2+P for Quick Start Menu")
-                    .arg(ch).arg(kMod));
+            connStatus_->setText(QString("Standby · WoWL Ch %1").arg(ch));
         } else {
-            connStatus_->setText(QString("Standby (Quick Start Ready) · Tap Power (%1+P) for Quick Start Menu").arg(kMod));
-            screen_->SetPowerOverlay(
-                "GamePad Standby (Quick Start Ready)",
-                QString("Press %1+P to open Quick Start Menu").arg(kMod));
+            connStatus_->setText("Standby");
         }
     } else if (padSt.power == gamepad::PowerState::Off) {
-        connStatus_->setText(QString("GamePad Off · Tap Power (%1+P) to Power On").arg(kMod));
-        screen_->SetPowerOverlay(
-            "GamePad Powered Off",
-            QString("Press %1+P to power on  ·  %1+Shift+Q for Quick Start Menu").arg(kMod));
+        connStatus_->setText("Off");
     } else {
-        screen_->SetPowerOverlay({}, {});
         QString modePrefix;
-        if (padSt.bootMode == 14 && padSt.subParam0 == 1) modePrefix = "Quick Start Menu · ";
+        if (padSt.bootMode == 14 && padSt.subParam0 == 1) modePrefix = "Quick Start · ";
         else if (padSt.bootMode == 14) modePrefix = "Waking · ";
-        else if (padSt.bootMode == 5) modePrefix = "Pairing (SYNC) · ";
+        else if (padSt.bootMode == 5) modePrefix = "Pairing · ";
         else if (padSt.bootMode == 9) modePrefix = "TV Remote · ";
 
         if (settings_.connection == ConnectionMode::UsbWifi) {
