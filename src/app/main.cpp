@@ -1,4 +1,3 @@
-#include "air/air.h"
 #include "app/gui/main_window.h"
 #include "app/gui/setup_dialog.h"
 #include "app/prefs.h"
@@ -17,6 +16,7 @@
 #include <filesystem>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -28,11 +28,10 @@ void PrintHelp(const char* prog) {
         "Virtual Wii U GamePad %s — Standalone Wii U GamePad Emulator for Real Wii U Consoles\n\n"
         "Usage: %s [options]\n"
         "  --data <dir>          Data folder (default: platform user data dir)\n"
-        "  --adapter <hex-loc>   Select USB Wi-Fi adapter by locationId (0 = auto)\n"
+        "  --adapter <hex-loc>   Select 5 GHz USB Wi-Fi adapter by locationId (0 = auto)\n"
         "  --list-adapters       List detected 5 GHz USB Wi-Fi adapters and exit\n"
         "  --scan [ssid]         Scan 5 GHz channels with the USB Wi-Fi adapter and exit\n"
         "  --wake-test [ch]      Send a WoWL wake burst from saved wake memory and scan for the Wii U\n"
-        "  --udp <host:port>     Connect to a Virtual Wii U over UDP instead of USB Wi-Fi\n"
         "  --standby             Start powered off / in Standby (default in GUI)\n"
         "  --power-on            Power the GamePad on immediately at launch\n"
         "  --mode <n>            Boot UIC mode explicitly (0=normal, 5=sync, 9=tv, 14=standalone)\n"
@@ -66,7 +65,6 @@ int main(int argc, char** argv) {
     std::string shotPath;
     bool overrideUsbLoc = false;
     uint32_t cliUsbLoc = 0;
-    std::string cliUdp;
 
     for (int i = 1; i < argc; i++) {
         const std::string arg = argv[i];
@@ -86,8 +84,6 @@ int main(int argc, char** argv) {
         } else if (arg == "--adapter" && i + 1 < argc) {
             cliUsbLoc = uint32_t(std::strtoul(argv[++i], nullptr, 0));
             overrideUsbLoc = true;
-        } else if (arg == "--udp" && i + 1 < argc) {
-            cliUdp = argv[++i];
         } else if (arg == "--mode" && i + 1 < argc) {
             startMode = std::atoi(argv[++i]);
             startOffOverride = 0;
@@ -154,18 +150,7 @@ int main(int argc, char** argv) {
 
     if (dataDir.empty()) dataDir = app::prefs::DataFolder();
     app::Settings settings = app::Settings::Load();
-    if (overrideUsbLoc) {
-        settings.connection = app::ConnectionMode::UsbWifi;
-        settings.usbWifiLocation = cliUsbLoc;
-    }
-    if (!cliUdp.empty()) {
-        const size_t colon = cliUdp.rfind(':');
-        if (colon != std::string::npos) {
-            settings.connection = app::ConnectionMode::UdpAir;
-            settings.udpHost = cliUdp.substr(0, colon);
-            settings.udpPort = std::atoi(cliUdp.substr(colon + 1).c_str());
-        }
-    }
+    if (overrideUsbLoc) settings.usbWifiLocation = cliUsbLoc;
 
     const std::filesystem::path padDir = std::filesystem::path(dataDir) / "system" / "gamepad";
 
@@ -188,7 +173,6 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "Failed to open adapter: %s\n", rerr.c_str());
             return 1;
         }
-        // Build the exact 39-byte 802.3 Ethernet wake frame produced by LVC_ 0x01c85e (len=25, pattern=consoleMac at offset 15)
         uint8_t eth[39] = {};
         std::memcpy(eth + 0, consoleMac, 6);
         std::memcpy(eth + 6, own, 6);
@@ -198,7 +182,6 @@ int main(int argc, char** argv) {
                     ch, consoleMac[0], consoleMac[1], consoleMac[2], consoleMac[3], consoleMac[4], consoleMac[5]);
         host::radio::UsbStaBridge::Instance().SendWakePacket(eth, sizeof eth, wakeKey, ch);
         std::this_thread::sleep_for(std::chrono::milliseconds(1700));
-        // Scan ch 36 & ch for 4 seconds to see if the Wii U AP wakes up
         char ssid[32];
         std::snprintf(ssid, sizeof ssid, "WiiU%02x%02x%02x%02x%02x%02x",
                       consoleMac[0], consoleMac[1], consoleMac[2], consoleMac[3], consoleMac[4], consoleMac[5]);
@@ -214,13 +197,9 @@ int main(int argc, char** argv) {
     if (headless) {
         std::signal(SIGINT, OnSignal);
         std::signal(SIGTERM, OnSignal);
-        if (settings.connection == app::ConnectionMode::UsbWifi) {
-            std::string rerr;
-            if (!host::radio::UsbStaBridge::Instance().Start(settings.usbWifiLocation, rerr)) {
-                std::fprintf(stderr, "[HEADLESS] USB Wi-Fi note: %s\n", rerr.c_str());
-            }
-        } else if (settings.connection == app::ConnectionMode::UdpAir) {
-            air_connect_udp(settings.udpHost.c_str(), settings.udpPort);
+        std::string rerr;
+        if (!host::radio::UsbStaBridge::Instance().Start(settings.usbWifiLocation, rerr)) {
+            std::fprintf(stderr, "[HEADLESS] USB Wi-Fi note: %s\n", rerr.c_str());
         }
         std::string err;
         const bool startOff = (startOffOverride == 1);
@@ -285,7 +264,6 @@ int main(int argc, char** argv) {
                     st.bootMode, unsigned(st.subParam0), st.wakeListening ? 1 : 0, unsigned(st.wakeChannel));
         gamepad::Stop();
         host::radio::UsbStaBridge::Instance().Stop();
-        air_disconnect_udp();
         return 0;
     }
 

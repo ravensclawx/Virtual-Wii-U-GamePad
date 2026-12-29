@@ -1,11 +1,8 @@
 #pragma once
-// Settings & tool dialogs: Connection (USB Wi-Fi adapter selector), Input, Audio, Camera & Mic, Infrared, About.
+// Unified Settings window (General + Controls) and About dialog.
 #include "app/input.h"
-#include "app/ir_monitor.h"
 #include "app/settings.h"
 #include <functional>
-#include <memory>
-#include <string>
 
 class QWidget;
 
@@ -17,12 +14,13 @@ struct DialogCallbacks {
     std::function<void()> onInputChanged;
 };
 
-void ShowConnectionDialog(Settings& settings, const DialogCallbacks& cbs, QWidget* parent);
-void ShowAudioDialog(Settings& settings, const DialogCallbacks& cbs, QWidget* parent);
-void ShowDevicesDialog(Settings& settings, const DialogCallbacks& cbs, QWidget* parent);
-void ShowInputDialog(GamePadInputConfig& input, const DialogCallbacks& cbs, QWidget* parent);
-void ShowInfraredDialog(Settings& settings, std::shared_ptr<IrMonitorDevice> ir, const DialogCallbacks& cbs, QWidget* parent);
+void ShowSettingsDialog(Settings& settings, GamePadInputConfig& input,
+                        const DialogCallbacks& cbs, QWidget* parent);
 void ShowAboutDialog(QWidget* parent);
+
+// Internal helper implemented in input_dialog.cpp for the Controls tab of Settings.
+QWidget* CreateControlsTab(GamePadInputConfig& input, const DialogCallbacks& cbs, QWidget* parent);
+void RefreshControlsTab(QWidget* tab);
 
 void RefreshOpenDialogs();
 void CloseAllDialogs();

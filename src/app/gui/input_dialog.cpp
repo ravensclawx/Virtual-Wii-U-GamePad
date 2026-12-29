@@ -3,7 +3,6 @@
 #include "app/gui/design.h"
 #include "app/gui/keys.h"
 #include <QComboBox>
-#include <QDialog>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -12,6 +11,7 @@
 #include <QPushButton>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <array>
 
 namespace app::gui {
 
@@ -19,28 +19,23 @@ namespace {
 
 QString Str(const std::string& s) { return QString::fromStdString(s); }
 
-class InputDialog final : public QDialog {
+class ControlsTab final : public QWidget {
 public:
-    InputDialog(GamePadInputConfig& cfg, DialogCallbacks cbs, QWidget* parent)
-        : QDialog(parent, Qt::Window | Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
-          cfg_(cfg), cbs_(std::move(cbs)) {
-        setObjectName("inputWindow");
-        setWindowTitle("GamePad Input");
-        setAttribute(Qt::WA_DeleteOnClose, false);
-
+    ControlsTab(GamePadInputConfig& cfg, DialogCallbacks cbs, QWidget* parent)
+        : QWidget(parent), cfg_(cfg), cbs_(std::move(cbs)) {
+        setFocusPolicy(Qt::StrongFocus);
         auto* root = new QVBoxLayout(this);
         root->setContentsMargins(0, 0, 0, 0);
 
         auto* content = new QWidget;
         auto* vl = new QVBoxLayout(content);
-        vl->setContentsMargins(20, 16, 20, 16);
+        vl->setContentsMargins(16, 12, 16, 16);
         vl->setSpacing(12);
 
-        // Device & Profile bar
-        auto* top = new Form(540);
-        top->Section("Controller & Motion");
+        auto* top = new Form(500);
+        top->Section("Controller");
         device_ = new QComboBox;
-        device_->setFixedWidth(280);
+        device_->setFixedWidth(260);
         connect(device_, &QComboBox::activated, this, [this] {
             if (refreshing_) return;
             cfg_.device = device_->currentData().toString().toStdString();
@@ -49,7 +44,7 @@ public:
         top->Row("Game Controller", device_);
 
         profile_ = new QComboBox;
-        profile_->setFixedWidth(160);
+        profile_->setFixedWidth(150);
         auto* saveProf = new QPushButton("Save…");
         auto* delProf = new QPushButton("Delete");
         connect(profile_, &QComboBox::activated, this, [this] {
@@ -75,23 +70,18 @@ public:
             }
         });
         top->Row("Profile", {profile_, saveProf, delProf});
-        top->Footer("Controllers with 6-axis IMU (Switch Pro, DualSense, DualShock 4) automatically provide GamePad motion. "
-                    "Right-click drag on the screen also tilts motion when no IMU controller is connected.");
+        top->Footer("Controllers with 6-axis IMU (Switch Pro, DualSense, DualShock 4) automatically provide GamePad motion.");
         vl->addWidget(top);
 
-        // Control mapping grid
         auto* gridGroup = new Group;
         auto* grid = new QGridLayout(gridGroup);
         grid->setContentsMargins(14, 10, 14, 10);
         grid->setHorizontalSpacing(10);
         grid->setVerticalSpacing(4);
 
-        auto* h0 = new QLabel("<b>Control</b>");
-        auto* h1 = new QLabel("<b>Keyboard</b>");
-        auto* h2 = new QLabel("<b>Controller</b>");
-        grid->addWidget(h0, 0, 0);
-        grid->addWidget(h1, 0, 1);
-        grid->addWidget(h2, 0, 2);
+        grid->addWidget(new QLabel("<b>Control</b>"), 0, 0);
+        grid->addWidget(new QLabel("<b>Keyboard</b>"), 0, 1);
+        grid->addWidget(new QLabel("<b>Controller</b>"), 0, 2);
 
         static const struct { const char* section; int from; int to; } kGroups[] = {
             {"Buttons", pad_ctrl::A, pad_ctrl::Home},
@@ -103,14 +93,13 @@ public:
 
         int row = 1;
         for (const auto& g : kGroups) {
-            auto* sec = Hint(g.section);
-            grid->addWidget(sec, row++, 0, 1, 3);
+            grid->addWidget(Hint(g.section), row++, 0, 1, 3);
             for (int i = g.from; i <= g.to; i++) {
                 auto* lbl = new QLabel(ControlLabel(i));
                 auto* kb = new QPushButton;
-                kb->setFixedWidth(130);
+                kb->setFixedWidth(120);
                 auto* pb = new QPushButton;
-                pb->setFixedWidth(160);
+                pb->setFixedWidth(150);
                 connect(kb, &QPushButton::clicked, this, [this, i] { BeginCapture(i, false); });
                 connect(pb, &QPushButton::clicked, this, [this, i] { BeginCapture(i, true); });
                 grid->addWidget(lbl, row, 0);
@@ -124,7 +113,7 @@ public:
         vl->addWidget(gridGroup);
 
         auto* foot = new QHBoxLayout;
-        auto* hint = Hint("Click a binding to change it. Press Esc to cancel or Backspace/Delete to clear.");
+        auto* hint = Hint("Click a binding to change it. Press Esc to cancel or Delete to clear.");
         auto* resetBtn = new QPushButton("Reset Defaults");
         connect(resetBtn, &QPushButton::clicked, this, [this] {
             cfg_ = GamePadInputConfig::Defaults();
@@ -136,9 +125,6 @@ public:
         vl->addLayout(foot);
 
         root->addWidget(ScrollBody(content));
-        resize(580, 620);
-        if (parent) move(parent->frameGeometry().center() - rect().center());
-        ApplyDarkTitleBar(this);
 
         pollTimer_ = new QTimer(this);
         connect(pollTimer_, &QTimer::timeout, this, [this] { PollCapture(); });
@@ -168,7 +154,7 @@ public:
 
 protected:
     void keyPressEvent(QKeyEvent* e) override {
-        if (capturing_ < 0) { QDialog::keyPressEvent(e); return; }
+        if (capturing_ < 0) { QWidget::keyPressEvent(e); return; }
         if (e->key() == Qt::Key_Escape) {
             CancelCapture();
             return;
@@ -204,7 +190,7 @@ private:
         if (isPad) {
             padBtns_[size_t(idx)]->setText("Press button…");
             PadBind dummy; std::string dev;
-            CaptureHostPad(dummy, dev); // baseline current state
+            CaptureHostPad(dummy, dev);
             pollTimer_->start(30);
         } else {
             keyBtns_[size_t(idx)]->setText("Press key…");
@@ -250,16 +236,14 @@ private:
     bool refreshing_ = false;
 };
 
-InputDialog* g_inputDlg = nullptr;
-
 } // namespace
 
-void ShowInputDialog(GamePadInputConfig& input, const DialogCallbacks& cbs, QWidget* parent) {
-    if (!g_inputDlg) g_inputDlg = new InputDialog(input, cbs, parent);
-    g_inputDlg->Refresh();
-    g_inputDlg->show();
-    g_inputDlg->raise();
-    g_inputDlg->activateWindow();
+QWidget* CreateControlsTab(GamePadInputConfig& input, const DialogCallbacks& cbs, QWidget* parent) {
+    return new ControlsTab(input, cbs, parent);
+}
+
+void RefreshControlsTab(QWidget* tab) {
+    if (auto* t = dynamic_cast<ControlsTab*>(tab)) t->Refresh();
 }
 
 } // namespace app::gui

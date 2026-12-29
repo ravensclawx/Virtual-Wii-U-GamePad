@@ -1,5 +1,4 @@
 #include "app/gui/main_window.h"
-#include "air/air.h"
 #include "app/camera.h"
 #include "app/gui/design.h"
 #include "app/gui/dialogs.h"
@@ -8,7 +7,6 @@
 #include "app/prefs.h"
 #include "gamepad/gamepad.h"
 #include "host/radio/usb_sta_bridge.h"
-#include <QActionGroup>
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDesktopServices>
@@ -20,6 +18,7 @@
 #include <QMessageBox>
 #include <QTimer>
 #include <QUrl>
+#include <SDL3/SDL_power.h>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -41,7 +40,6 @@ MainWindow::MainWindow(std::string dataFolder, Settings settings)
     : dataFolder_(std::move(dataFolder)),
       settings_(std::move(settings)),
       inputCfg_(GamePadInputConfig::Load()),
-      irMonitor_(std::make_shared<IrMonitorDevice>()),
       rgbaBuf_(size_t(gamepad::kScreenWidth) * gamepad::kScreenHeight * 4, 0) {
     setWindowTitle("Virtual Wii U GamePad");
     setContextMenuPolicy(Qt::NoContextMenu);
@@ -56,21 +54,16 @@ MainWindow::MainWindow(std::string dataFolder, Settings settings)
     screen_->onMouseMotionEnd = [this] { controls_.EndMouseMotion(); };
     screen_->onAmiiboDropped = [this](const std::string& path) { ScanAmiiboPath(path); };
 
-    // Clean 1x GamePad size + margin (no status bar)
     const int barH = menuBar()->isNativeMenuBar() ? 0 : menuBar()->sizeHint().height();
     resize(gamepad::kScreenWidth + 20, gamepad::kScreenHeight + barH + 20);
     ApplyDarkTitleBar(this);
 
     controls_.SetConfig(inputCfg_);
-    gamepad::SetIrDevice(irMonitor_);
-    if (!settings_.irLink.empty()) {
-        std::string err;
-        irMonitor_->ConnectUdp(settings_.irLink, err);
-    }
 
     audio_.Init(48000);
     audio_.SetPadPull(&gamepad::Speaker);
     ApplySettings();
+    SyncHostPower();
 
     qApp->installEventFilter(this);
     tickTimer_ = new QTimer(this);
@@ -85,10 +78,8 @@ MainWindow::~MainWindow() {
     HostCamera(false, &gamepad::Camera);
     audio_.UpdateMicrophone(false, &gamepad::Microphone);
     audio_.Shutdown();
-    gamepad::SetIrDevice(nullptr);
     gamepad::Stop();
     host::radio::UsbStaBridge::Instance().Stop();
-    air_disconnect_udp();
 }
 
 void MainWindow::BuildMenus() {
@@ -104,13 +95,13 @@ void MainWindow::BuildMenus() {
         return cbs;
     };
 
-    // File
+    // File (Settings, About, Quit auto-merge into the native App menu on macOS)
     QMenu* file = bar->addMenu("&File");
     auto* openData = file->addAction("Open Data Folder");
     connect(openData, &QAction::triggered, this, [this] {
         QDesktopServices::openUrl(QUrl::fromLocalFile(Str(dataFolder_)));
     });
-    auto* redownload = file->addAction("Download GamePad Firmware…");
+    auto* redownload = file->addAction("Download Firmware…");
     connect(redownload, &QAction::triggered, this, [this] {
         uint32_t loc = settings_.usbWifiLocation;
         if (RunSetupAssistant(dataFolder_, false, loc, this)) {
@@ -118,59 +109,58 @@ void MainWindow::BuildMenus() {
             settings_.Save();
             gamepad::Stop();
             std::string err;
-            if (!StartGamepad(err)) {
+            if (!StartGamepad(err, 0, true)) {
                 QMessageBox::warning(this, "GamePad Restart Failed", Str(err));
             }
-            ApplyConnection();
         }
     });
+
+    auto* settingsAct = file->addAction("Settings…");
+    settingsAct->setMenuRole(QAction::PreferencesRole);
+    settingsAct->setShortcut(QKeySequence::Preferences);
+    settingsAct->setShortcutContext(Qt::ApplicationShortcut);
+    addAction(settingsAct);
+    connect(settingsAct, &QAction::triggered, this, [this, makeCbs] {
+        ShowSettingsDialog(settings_, inputCfg_, makeCbs(), this);
+    });
+
+    auto* aboutAct = file->addAction("About Virtual Wii U GamePad");
+    aboutAct->setMenuRole(QAction::AboutRole);
+    connect(aboutAct, &QAction::triggered, this, [this] { ShowAboutDialog(this); });
+
     file->addSeparator();
-    auto* quitAct = file->addAction("E&xit");
+    auto* quitAct = file->addAction("Quit");
+    quitAct->setMenuRole(QAction::QuitRole);
     quitAct->setShortcut(QKeySequence::Quit);
     connect(quitAct, &QAction::triggered, this, [this] { close(); });
 
-    // View
+#ifndef __APPLE__
     QMenu* view = bar->addMenu("&View");
     fullScreenAct_ = view->addAction("Enter Full Screen");
     fullScreenAct_->setShortcuts({QKeySequence(Qt::Key_F11), QKeySequence(Qt::ALT | Qt::Key_Return)});
     fullScreenAct_->setShortcutContext(Qt::ApplicationShortcut);
     addAction(fullScreenAct_);
     connect(fullScreenAct_, &QAction::triggered, this, [this] { SetFullScreen(!isFullScreen()); });
+#endif
 
-    auto* scale1 = view->addAction("1× Native Size (854×480)");
-    connect(scale1, &QAction::triggered, this, [this] {
-        if (isFullScreen()) SetFullScreen(false);
-        const int barH = menuBar()->isNativeMenuBar() ? 0 : menuBar()->sizeHint().height();
-        resize(gamepad::kScreenWidth + 20, gamepad::kScreenHeight + barH + 20);
-    });
-    auto* scale15 = view->addAction("1.5× Size (1281×720)");
-    connect(scale15, &QAction::triggered, this, [this] {
-        if (isFullScreen()) SetFullScreen(false);
-        const int barH = menuBar()->isNativeMenuBar() ? 0 : menuBar()->sizeHint().height();
-        resize(int(gamepad::kScreenWidth * 1.5) + 20, int(gamepad::kScreenHeight * 1.5) + barH + 20);
-    });
-
-    // GamePad
+    // GamePad (only real physical buttons + NFC)
     QMenu* pad = bar->addMenu("&GamePad");
-    auto* pwr = pad->addAction("Tap Power");
+    auto* pwr = pad->addAction("Press Power");
     pwr->setShortcut(ctrl(Qt::Key_P));
     pwr->setShortcutContext(Qt::ApplicationShortcut);
     addAction(pwr);
-    connect(pwr, &QAction::triggered, this, [this] { padPowerUntil_ = HostSeconds() + 0.25; });
+    connect(pwr, &QAction::triggered, this, [this] {
+        const bool running = (gamepad::GetStatus().power == gamepad::PowerState::Running);
+        padPowerUntil_ = HostSeconds() + (running ? 1.6 : 0.25);
+    });
 
-    auto* pwrHold = pad->addAction("Hold Power");
-    pwrHold->setShortcut(ctrlShift(Qt::Key_P));
-    pwrHold->setShortcutContext(Qt::ApplicationShortcut);
-    addAction(pwrHold);
-    connect(pwrHold, &QAction::triggered, this, [this] { padPowerUntil_ = HostSeconds() + 1.6; });
-
-    auto* sync = pad->addAction("Press Sync (Pair with Wii U)");
+    auto* sync = pad->addAction("Press Sync");
     sync->setShortcut(ctrl(Qt::Key_Y));
     sync->setShortcutContext(Qt::ApplicationShortcut);
     addAction(sync);
     connect(sync, &QAction::triggered, this, [] { gamepad::PressSync(); });
 
-    auto* tv = pad->addAction("Press TV (IR Remote)");
+    auto* tv = pad->addAction("Press TV");
     tv->setShortcut(ctrl(Qt::Key_T));
     tv->setShortcutContext(Qt::ApplicationShortcut);
     addAction(tv);
@@ -192,158 +182,47 @@ void MainWindow::BuildMenus() {
     removeAmiiboAct_ = pad->addAction("Remove amiibo");
     removeAmiiboAct_->setShortcut(ctrlShift(Qt::Key_B));
     removeAmiiboAct_->setShortcutContext(Qt::ApplicationShortcut);
+    removeAmiiboAct_->setEnabled(false);
     addAction(removeAmiiboAct_);
     connect(removeAmiiboAct_, &QAction::triggered, this, [this] {
         gamepad::Tag(nullptr);
         if (removeAmiiboAct_) removeAmiiboAct_->setEnabled(false);
     });
-
-    pad->addSeparator();
-    auto* irAct = pad->addAction("Infrared && Sensor Bar…");
-    connect(irAct, &QAction::triggered, this, [this, makeCbs] {
-        ShowInfraredDialog(settings_, irMonitor_, makeCbs(), this);
-    });
-    auto* resetMotion = pad->addAction("Reset Motion Orientation");
-    connect(resetMotion, &QAction::triggered, this, [this] { controls_.ResetMotion(); });
-
-    pad->addSeparator();
-    headphonesAct_ = pad->addAction("Headphones Plugged In");
-    headphonesAct_->setCheckable(true);
-    connect(headphonesAct_, &QAction::triggered, this, [this](bool on) {
-        settings_.headphones = on;
-        settings_.Save();
-        ApplySettings();
-    });
-    chargerAct_ = pad->addAction("AC Charger Connected");
-    chargerAct_->setCheckable(true);
-    connect(chargerAct_, &QAction::triggered, this, [this](bool on) {
-        settings_.charger = on;
-        settings_.Save();
-        ApplySettings();
-    });
-
-    QMenu* batMenu = pad->addMenu("Battery Level");
-    auto* batGrp = new QActionGroup(this);
-    static const struct { const char* name; int level; } kBat[] = {
-        {"Full (100%)", 6}, {"High (75%)", 5}, {"Medium (50%)", 4}, {"Low (25%)", 3}, {"Critical", 2},
-    };
-    for (const auto& b : kBat) {
-        auto* a = batMenu->addAction(b.name);
-        a->setCheckable(true);
-        a->setChecked(settings_.battery == b.level);
-        batGrp->addAction(a);
-        const int lvl = b.level;
-        connect(a, &QAction::triggered, this, [this, lvl] {
-            settings_.battery = lvl;
-            settings_.Save();
-            ApplySettings();
-        });
-    }
-
-    // Settings
-    QMenu* settings = bar->addMenu("&Settings");
-    adapterMenu_ = settings->addMenu("USB Wi-Fi Adapter");
-    connect(adapterMenu_, &QMenu::aboutToShow, this, [this] { RebuildAdapterQuickMenu(); });
-    RebuildAdapterQuickMenu();
-
-    auto* connAct = settings->addAction("Connection…");
-    connAct->setShortcut(ctrlShift(Qt::Key_N));
-    connect(connAct, &QAction::triggered, this, [this, makeCbs] {
-        ShowConnectionDialog(settings_, makeCbs(), this);
-    });
-    auto* inputAct = settings->addAction("Input…");
-    inputAct->setShortcut(ctrl(Qt::Key_I));
-    connect(inputAct, &QAction::triggered, this, [this, makeCbs] {
-        ShowInputDialog(inputCfg_, makeCbs(), this);
-    });
-    auto* audioAct = settings->addAction("Audio…");
-    audioAct->setShortcut(ctrlShift(Qt::Key_A));
-    connect(audioAct, &QAction::triggered, this, [this, makeCbs] {
-        ShowAudioDialog(settings_, makeCbs(), this);
-    });
-    auto* devAct = settings->addAction("Camera && Mic…");
-    connect(devAct, &QAction::triggered, this, [this, makeCbs] {
-        ShowDevicesDialog(settings_, makeCbs(), this);
-    });
-
-    // Help
-    QMenu* help = bar->addMenu("&Help");
-    auto* aboutAct = help->addAction("About Virtual Wii U GamePad");
-    connect(aboutAct, &QAction::triggered, this, [this] { ShowAboutDialog(this); });
-}
-
-void MainWindow::RebuildAdapterQuickMenu() {
-    if (!adapterMenu_) return;
-    adapterMenu_->clear();
-    auto* grp = new QActionGroup(adapterMenu_);
-    const auto list = host::radio::UsbStaBridge::ListAdapters();
-    const bool usbMode = (settings_.connection == ConnectionMode::UsbWifi);
-
-    auto* autoAct = adapterMenu_->addAction("Auto-select First Supported Adapter");
-    autoAct->setCheckable(true);
-    autoAct->setChecked(usbMode && settings_.usbWifiLocation == 0);
-    grp->addAction(autoAct);
-    connect(autoAct, &QAction::triggered, this, [this] {
-        settings_.connection = ConnectionMode::UsbWifi;
-        settings_.usbWifiLocation = 0;
-        settings_.Save();
-        ApplyConnection();
-    });
-
-    adapterMenu_->addSeparator();
-    if (list.empty()) {
-        auto* none = adapterMenu_->addAction("No supported RTL8822BU adapters detected");
-        none->setEnabled(false);
-    } else {
-        for (const auto& a : list) {
-            const QString label = QString("%1 (%2:%3)")
-                .arg(Str(a.displayName))
-                .arg(a.vid, 4, 16, QChar('0'))
-                .arg(a.pid, 4, 16, QChar('0'));
-            auto* act = adapterMenu_->addAction(label);
-            act->setCheckable(true);
-            act->setChecked(usbMode && settings_.usbWifiLocation == a.locationId);
-            grp->addAction(act);
-            const uint32_t loc = a.locationId;
-            connect(act, &QAction::triggered, this, [this, loc] {
-                settings_.connection = ConnectionMode::UsbWifi;
-                settings_.usbWifiLocation = loc;
-                settings_.Save();
-                ApplyConnection();
-            });
-        }
-    }
 }
 
 void MainWindow::ApplySettings() {
     audio_.SetSpeakerEnabled(settings_.speakerEnabled);
     gamepad::SetVolume(settings_.padVolume);
-    gamepad::Headphones(settings_.headphones);
-    gamepad::Charger(settings_.charger);
-    gamepad::Battery(settings_.battery);
-    if (headphonesAct_) headphonesAct_->setChecked(settings_.headphones);
-    if (chargerAct_) chargerAct_->setChecked(settings_.charger);
+    gamepad::Headphones(false);
     RefreshOpenDialogs();
+}
+
+void MainWindow::SyncHostPower() {
+    int secs = 0, pct = -1;
+    const SDL_PowerState ps = SDL_GetPowerInfo(&secs, &pct);
+    const bool onAc = (ps != SDL_POWERSTATE_ON_BATTERY);
+    gamepad::Charger(onAc);
+    int level = 6;
+    if (!onAc && pct >= 0) {
+        if (pct >= 80) level = 6;
+        else if (pct >= 60) level = 5;
+        else if (pct >= 40) level = 4;
+        else if (pct >= 20) level = 3;
+        else level = 2;
+    }
+    gamepad::Battery(level);
 }
 
 void MainWindow::ApplyConnection() {
     host::radio::UsbStaBridge::Instance().Stop();
-    air_disconnect_udp();
-
-    if (settings_.connection == ConnectionMode::UsbWifi) {
-        std::string err;
-        if (!host::radio::UsbStaBridge::Instance().Start(settings_.usbWifiLocation, err)) {
-            std::fprintf(stderr, "[APP] USB Wi-Fi start note: %s\n", err.c_str());
-        }
-    } else if (settings_.connection == ConnectionMode::UdpAir) {
-        air_connect_udp(settings_.udpHost.c_str(), settings_.udpPort);
+    std::string err;
+    if (!host::radio::UsbStaBridge::Instance().Start(settings_.usbWifiLocation, err)) {
+        std::fprintf(stderr, "[APP] USB Wi-Fi start note: %s\n", err.c_str());
     }
     RefreshOpenDialogs();
 }
 
 bool MainWindow::StartGamepad(std::string& error, int mode, bool startOff) {
-    startMode_ = mode;
-    startOff_ = startOff;
     const std::string padDir = (std::filesystem::path(dataFolder_) / "system" / "gamepad").string();
     ApplyConnection();
     return gamepad::Start(padDir, /*realtime=*/true, /*onAfter=*/0.0, error, mode, startOff);
@@ -375,7 +254,7 @@ void MainWindow::ScanAmiiboPath(const std::string& path) {
 
 void MainWindow::Tick() {
     const bool pwrOverride = (HostSeconds() < padPowerUntil_);
-    controls_.SetHostPadsEnabled(isActiveWindow() || true);
+    controls_.SetHostPadsEnabled(true);
     controls_.Update(keys_.data(), screen_->TouchDown(), screen_->TouchX(), screen_->TouchY(), pwrOverride);
     gamepad::SetInput(controls_.PadInput());
 
@@ -388,7 +267,6 @@ void MainWindow::Tick() {
         RefreshOpenDialogs();
     }
 
-    // Pump screen if new frame arrived
     const uint64_t gen = gamepad::ScreenGeneration();
     if (gen != lastScreenGen_) {
         lastScreenGen_ = gen;
@@ -396,11 +274,14 @@ void MainWindow::Tick() {
         screen_->UpdateFrame(rgbaBuf_.data(), powered);
     }
 
-    // Pump host camera & microphone when requested by GamePad firmware
     HostCamera(settings_.padCamera && gamepad::CameraOn(), &gamepad::Camera, settings_.cameraDevice);
     audio_.UpdateMicrophone(settings_.padMicrophone && gamepad::MicrophoneOn(), &gamepad::Microphone, settings_.micDevice);
 
     if (removeAmiiboAct_) removeAmiiboAct_->setEnabled(gamepad::TagPresent());
+    if (++powerTick_ >= 120) {
+        powerTick_ = 0;
+        SyncHostPower();
+    }
 }
 
 void MainWindow::closeEvent(QCloseEvent* e) {
