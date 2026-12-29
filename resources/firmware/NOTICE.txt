@@ -1,0 +1,7 @@
+Realtek RTL8822BU USB Wi-Fi adapter firmware
+
+File: rtw8822b_fw.bin
+Local source: resources/firmware/rtw8822b_fw.bin (added in commit bd04cd8)
+
+The upstream provenance and redistribution terms for this binary are
+undocumented in this project. This notice grants no redistribution rights.

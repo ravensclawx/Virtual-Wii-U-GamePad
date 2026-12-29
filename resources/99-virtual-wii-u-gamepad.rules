@@ -1,0 +1,31 @@
+# Udev rules granting non-root USB access for supported 5 GHz RTL8822BU Wi-Fi adapters
+# used by Virtual Wii U GamePad.
+#
+# Install on Linux:
+#   sudo cp resources/99-virtual-wii-u-gamepad.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+
+# NETGEAR A6150 (RTL8822BU)
+SUBSYSTEM=="usb", ATTR{idVendor}=="0846", ATTR{idProduct}=="9055", MODE="0666", TAG+="uaccess"
+# TP-Link Archer T3U / T3U Plus / T4U v3
+SUBSYSTEM=="usb", ATTR{idVendor}=="2357", ATTR{idProduct}=="012d", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="2357", ATTR{idProduct}=="0138", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="2357", ATTR{idProduct}=="0115", MODE="0666", TAG+="uaccess"
+# ASUS USB-AC55 B1 / AC53 Nano / AC58
+SUBSYSTEM=="usb", ATTR{idVendor}=="0b05", ATTR{idProduct}=="1841", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0b05", ATTR{idProduct}=="184c", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0b05", ATTR{idProduct}=="19aa", MODE="0666", TAG+="uaccess"
+# Linksys WUSB6400M
+SUBSYSTEM=="usb", ATTR{idVendor}=="13b1", ATTR{idProduct}=="0043", MODE="0666", TAG+="uaccess"
+# D-Link DWA-182 D1 / DWA-181
+SUBSYSTEM=="usb", ATTR{idVendor}=="2001", ATTR{idProduct}=="331c", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="2001", ATTR{idProduct}=="331e", MODE="0666", TAG+="uaccess"
+# Edimax EW-7822ULC / EW-7822UTC
+SUBSYSTEM=="usb", ATTR{idVendor}=="7392", ATTR{idProduct}=="b822", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="7392", ATTR{idProduct}=="c822", MODE="0666", TAG+="uaccess"
+# TRENDnet TEW-808UBM
+SUBSYSTEM=="usb", ATTR{idVendor}=="20f4", ATTR{idProduct}=="808a", MODE="0666", TAG+="uaccess"
+# Generic Realtek RTL8822BU
+SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="b812", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="b82c", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="b81a", MODE="0666", TAG+="uaccess"
