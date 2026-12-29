@@ -234,6 +234,7 @@ std::vector<ScannedNetwork> SoftSta::Scan(const uint8_t ownMac[6],
                                           const std::vector<uint8_t>& channels,
                                           const std::string& targetSsid) {
     if (!radio_ || !radio_->IsOpen()) return {};
+    StopWakeTx();
 
     // Build deduplicated 5 GHz channel list, prioritizing last known channel first.
     std::vector<uint8_t> chList;
@@ -682,6 +683,7 @@ void SoftSta::HandleEapolKeyLocked(const uint8_t* eapol, size_t len) {
 int SoftSta::Join(const uint8_t ownMac[6], const std::string& ssid, const std::string& key,
                   uint8_t outBssid[6], uint8_t* outChannel) {
     if (!radio_ || !radio_->IsOpen() || ssid.empty()) return 1;
+    StopWakeTx();
 
     // 1. Find AP in recent scan results; if absent, run a targeted scan.
     auto findInScan = [&](ScannedNetwork& out) -> bool {
@@ -1220,6 +1222,7 @@ bool SoftSta::SendWakePacket(const uint8_t* eth, size_t len, const uint8_t key[1
     }
 
     radio->SetChannel(tuneCh, 20, 0, /*skipIqk=*/false);
+    radio->SetStationMode(eth, eth + 6, false);
 
     std::array<uint8_t, 6> da{}, sa{};
     std::array<uint8_t, 16> k{};

@@ -127,6 +127,7 @@ struct Uic::Impl {
     Impl(Uic& uic, Services& soc, const std::string& dir, const uint8_t* flash, int bootMode, UicKeep& keep) : self(uic), soc(soc), keep(keep), dir(dir), flash(flash) {
         FindVersion();
         if (debug::Value("pad.uic.subparam")) keep.subParam[0] = uint8_t(strtol(debug::Value("pad.uic.subparam"), NULL, 0));
+        if (debug::Value("pad.uic.boot18")) keep.bootParam18 = uint8_t(strtol(debug::Value("pad.uic.boot18"), NULL, 0));
         boot_param = (uint8_t)bootMode;
         FILE *f = fopen((dir + "/uic_eeprom.bin.overlay").c_str(), "rb");
         if (!f) f = fopen((dir + "/uic_eeprom.bin").c_str(), "rb");
@@ -206,6 +207,7 @@ struct Uic::Impl {
         case 0x07: BuildReport(resp); nresp = 128; break;  /* HID input report */
         case 0x13: resp[nresp++] = 0x01; break;            /* ready */
         case 0x10: resp[nresp++] = BatteryLevel(); break;   /* the battery level, 0..6 */
+        case 0x18: resp[nresp++] = keep.bootParam18; break; /* boot param byte written by 0x17 (0xFF -> GetBootParam=1) */
         case 0x1a: memcpy(resp, keep.startData, sizeof keep.startData); nresp = sizeof keep.startData; break;
         case 0x1c: memcpy(resp, keep.subParam, 4); nresp = 4; break;
         case 0x03: break;                                   /* EEPROM read: handled once address+length arrive */
@@ -232,7 +234,10 @@ struct Uic::Impl {
             memcpy(block0c, cmd + 1, size_t(ncmd - 1) < sizeof block0c ? size_t(ncmd - 1) : sizeof block0c);
         }
         if (!active && ncmd >= 1 && cmd[0] == 0x14) seen14++;
-        if (!active && ncmd >= 1 && cmd[0] == 0x17) seen17++;
+        if (!active && ncmd >= 1 && cmd[0] == 0x17) {
+            seen17++;
+            if (ncmd >= 2) keep.bootParam18 = cmd[1];
+        }
         if (!active && ncmd >= 2 && cmd[0] == 0x11) lcd_mode = cmd[1];                   /* the screen's state: see the report */
         if (!active && ncmd >= 5 && cmd[0] == 0x1b) memcpy(keep.subParam, cmd + 1, 4);   /* the second start parameter */
         /* 01 <mode>: the SoC asks the UIC to restart it in another mode. The firmware's MC_STATE module

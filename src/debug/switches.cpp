@@ -130,6 +130,7 @@ const Switch kSwitches[] = {
     { "pad.uic", "the commands to the button controller, but for the input report" },
     { "pad.uic.all", "every command to the button controller" },
     { "pad.uic.battery", "=1..6: the battery level the button controller reports, whatever the settings say" },
+    { "pad.uic.boot18", "=N: initial byte returned by UIC command 0x18 (0xFF = GetBootParam 1)" },
     { "pad.uic.poke", "=BYTE:MASK@FROM-TO (hex, ms): force bits in the input report" },
     { "pad.uic.stack", "with pad.uic, the return addresses on the stack" },
     { "pad.uic.subparam", "=N: the second start parameter the button controller hands the firmware" },

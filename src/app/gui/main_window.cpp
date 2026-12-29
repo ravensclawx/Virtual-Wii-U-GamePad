@@ -156,11 +156,17 @@ void MainWindow::BuildMenus() {
 
     // GamePad
     QMenu* pad = bar->addMenu("&GamePad");
-    auto* pwr = pad->addAction("Press Power");
+    auto* pwr = pad->addAction("Tap Power (Wake / Sleep)");
     pwr->setShortcut(ctrl(Qt::Key_P));
     pwr->setShortcutContext(Qt::ApplicationShortcut);
     addAction(pwr);
-    connect(pwr, &QAction::triggered, this, [this] { padPowerUntil_ = HostSeconds() + 0.4; });
+    connect(pwr, &QAction::triggered, this, [this] { padPowerUntil_ = HostSeconds() + 0.25; });
+
+    auto* pwrHold = pad->addAction("Hold Power (Shut Down Wii U / Standby)");
+    pwrHold->setShortcut(ctrlShift(Qt::Key_P));
+    pwrHold->setShortcutContext(Qt::ApplicationShortcut);
+    addAction(pwrHold);
+    connect(pwrHold, &QAction::triggered, this, [this] { padPowerUntil_ = HostSeconds() + 1.6; });
 
     auto* sync = pad->addAction("Press Sync (Pair with Wii U)");
     sync->setShortcut(ctrl(Qt::Key_Y));

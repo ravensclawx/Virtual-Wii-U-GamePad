@@ -202,6 +202,7 @@ struct Wifi::Impl final : Station::Chip, soc::SdioCard {
     bool has_wake_key = false;
     uint8_t wake_key[16] = {};
     uint8_t last_channel = 36;
+    uint8_t req_channel = 0;  /* channel set via "chanspec" or WLC_SET_CHANNEL before wowl_pkt */
     std::string wake_path;
     void SaveWake() const {
         if (wake_path.empty()) return;
@@ -346,18 +347,39 @@ struct Wifi::Impl final : Station::Chip, soc::SdioCard {
            ASSUMPTION: the event says that the packet has gone out, whoever heard it, and comes 100 ms after
            the setting: the console's host chip firmware waits for its chip's event without end, and a console
            starts with no GamePad about, so there it cannot be the other device's answer. */
+        if (set && !strcmp(name, "chanspec")) {
+            const int at = (int)strlen(name) + 1;
+            if (avail >= at + 2) {
+                uint16_t cs = uint16_t(data[at] | (data[at + 1] << 8));
+                uint8_t ch = uint8_t(cs & 0xFFu);
+                if (ch >= 36 && ch <= 177) req_channel = ch;
+            }
+        }
+        if (set && cmd == 30 && avail >= 4) { // WLC_SET_CHANNEL
+            uint32_t ch = 0; memcpy(&ch, data, 4);
+            if (ch >= 36 && ch <= 177) req_channel = uint8_t(ch);
+        }
         if (set && !strcmp(name, "wsec_key")) {
             const int at = (int)strlen(name) + 1;
             if (avail >= at + 24 && data[at + 4] == 16) {
                 memcpy(wake_key, data + at + 8, 16);
                 has_wake_key = true;
+                if (avail >= at + 162) {
+                    const uint8_t* ea = data + at + 156;
+                    if (ea[0] || ea[1] || ea[2] || ea[3] || ea[4] || ea[5]) memcpy(wifi_bssid, ea, 6);
+                }
                 SaveWake();
             }
         }
         if (set && !strcmp(name, "wowl_pkt")) {
-            wake_pending = 2000;
+            // Allow ~800 ms of real 5 GHz CCMP wake burst before reporting WLC_E_WOWL_WAKE_IND (event 79)
+            wake_pending = 16000;
+            const uint8_t ch = req_channel ? req_channel : last_channel;
+            fprintf(stderr, "[wifi] WoWL wowl_pkt (%d B) ch=%u has_key=%d dst=%02x:%02x:%02x:%02x:%02x:%02x\n",
+                    avail > 9 ? (avail - 9) : 0, ch, has_wake_key ? 1 : 0,
+                    wifi_bssid[0], wifi_bssid[1], wifi_bssid[2], wifi_bssid[3], wifi_bssid[4], wifi_bssid[5]);
             station.Wake(mac, wifi_bssid, data + 9, avail > 9 ? (avail - 9 > 512 ? 512 : avail - 9) : 0,
-                         has_wake_key ? wake_key : nullptr, last_channel);
+                         has_wake_key ? wake_key : nullptr, ch);
         }
         if (set && !strcmp(name, "pkt_filter_add") && avail >= 15 + 32) { memcpy(wake_from, data + 15 + 20 + 6, 6); SaveWake(); }
         if (set && !strcmp(name, "pkt_filter_enable") && avail >= 18 + 8) { wake_filter = data[18 + 4] != 0; SaveWake(); }

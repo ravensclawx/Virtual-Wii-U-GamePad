@@ -49,6 +49,8 @@ struct UicKeep {
     uint8_t startData[255] = {};
     // The second start parameter: 0x1b stores 4 bytes, 0x1c gives them back (0x1246a, 0x1345a).
     uint8_t subParam[4] = {};
+    // Boot parameter register: 0x17 writes 1 byte, 0x18 reads it back (LVC 0x133ea: 0xFF -> GetBootParam = 1).
+    uint8_t bootParam18 = 0;
     bool standby = false;        // "01 03" was the last power command: the Wi-Fi chip is left listening
 };
 

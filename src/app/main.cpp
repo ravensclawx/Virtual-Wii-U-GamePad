@@ -45,6 +45,7 @@ int main(int argc, char** argv) {
     std::string scanTarget;
     bool headless = false;
     int headlessSec = 0;
+    int startMode = 0;
     bool overrideUsbLoc = false;
     uint32_t cliUsbLoc = 0;
     std::string cliUdp;
@@ -66,6 +67,8 @@ int main(int argc, char** argv) {
             overrideUsbLoc = true;
         } else if (arg == "--udp" && i + 1 < argc) {
             cliUdp = argv[++i];
+        } else if (arg == "--mode" && i + 1 < argc) {
+            startMode = std::atoi(argv[++i]);
         } else if (arg == "--headless") {
             headless = true;
             if (i + 1 < argc && argv[i + 1][0] != '-') {
@@ -141,7 +144,7 @@ int main(int argc, char** argv) {
             air_connect_udp(settings.udpHost.c_str(), settings.udpPort);
         }
         std::string err;
-        if (!gamepad::Start(padDir.string(), /*realtime=*/true, /*onAfter=*/0.0, err)) {
+        if (!gamepad::Start(padDir.string(), /*realtime=*/true, /*onAfter=*/0.0, err, startMode)) {
             std::fprintf(stderr, "[HEADLESS] Failed to start GamePad: %s\n", err.c_str());
             return 1;
         }
