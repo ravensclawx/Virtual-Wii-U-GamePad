@@ -251,6 +251,7 @@ class MainActivity : ComponentActivity() {
         // 60 Hz display pump + 2 Hz host state / rumble / camera / mic sync
         LaunchedEffect(Unit) {
             var tick = 0
+            var keepScreenOn = false
             while (true) {
                 bridge.nativeTickDisplay()
                 if (tick % 30 == 0) {
@@ -259,10 +260,14 @@ class MainActivity : ComponentActivity() {
                     statusState.value = st
                     hostSensors.setRumble(st.rumbling)
                     frontCamera.sync(st.cameraOn)
-                    if (st.power == 2) {
-                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    } else {
-                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    val wantKeepOn = (st.power == 2)
+                    if (wantKeepOn != keepScreenOn) {
+                        keepScreenOn = wantKeepOn
+                        if (wantKeepOn) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
                     }
                     // Request camera/mic permissions only when Wii U software actually turns them on
                     val needed = mutableListOf<String>()

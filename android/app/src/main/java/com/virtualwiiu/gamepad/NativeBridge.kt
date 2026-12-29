@@ -14,6 +14,8 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.Executors
+import kotlin.math.abs
 
 data class GamePadStatus(
     val power: Int = 0, // 0=Off, 1=Standby, 2=Running
@@ -44,13 +46,16 @@ class NativeBridge(private val context: Context) {
 
     private val irManager: ConsumerIrManager? =
         context.getSystemService(Context.CONSUMER_IR_SERVICE) as? ConsumerIrManager
+    private val irExecutor = Executors.newSingleThreadExecutor()
     private val nfcAdapter: NfcAdapter? = NfcAdapter.getDefaultAdapter(context)
 
     @Volatile private var activityRef: Activity? = null
+    @Volatile private var activityResumed = false
     @Volatile private var nfcDiscovering = false
     @Volatile private var nfcLock = Any()
     @Volatile private var activeNfcA: NfcA? = null
     @Volatile private var activeNfcF: NfcF? = null
+    @Volatile private var irRangesLogged = false
 
     @Volatile var onProvisionProgressCb: ((Float, String, String) -> Unit)? = null
 
@@ -65,14 +70,16 @@ class NativeBridge(private val context: Context) {
 
     fun bindActivity(activity: Activity?) {
         activityRef = activity
-        updateNfcReaderMode()
+        if (activity == null) activityResumed = false
     }
 
     fun onActivityResume() {
-        updateNfcReaderMode()
+        activityResumed = true
+        enableForegroundNfcReader()
     }
 
     fun onActivityPause() {
+        activityResumed = false
         val act = activityRef ?: return
         try {
             nfcAdapter?.disableReaderMode(act)
@@ -168,20 +175,61 @@ class NativeBridge(private val context: Context) {
     @Suppress("unused")
     fun irTransmitFromNative(carrierHz: Int, pattern: IntArray) {
         val mgr = irManager ?: return
-        try {
-            if (mgr.hasIrEmitter() && pattern.isNotEmpty()) {
-                mgr.transmit(carrierHz, pattern)
+        if (pattern.isEmpty()) return
+        val copy = pattern.copyOf()
+        irExecutor.execute {
+            try {
+                if (!mgr.hasIrEmitter()) {
+                    Log.w("VWUG-IR", "hasIrEmitter() == false")
+                    return@execute
+                }
+                val ranges = mgr.carrierFrequencies
+                if (!irRangesLogged) {
+                    irRangesLogged = true
+                    val desc = ranges?.joinToString { "${it.minFrequency}..${it.maxFrequency}" } ?: "null"
+                    Log.i("VWUG-IR", "Supported carrier frequencies: [$desc]")
+                }
+                val freq = clampCarrierFrequency(carrierHz, ranges)
+                Log.i("VWUG-IR", "ConsumerIrManager.transmit(freq=$freq, len=${copy.size})")
+                mgr.transmit(freq, copy)
+            } catch (t: Throwable) {
+                Log.e("VWUG-IR", "IR transmit failed: ${t.javaClass.simpleName}: ${t.message}")
             }
-        } catch (t: Throwable) {
-            Log.w(TAG, "IR transmit error: ${t.message}")
         }
+    }
+
+    private fun clampCarrierFrequency(
+        requested: Int,
+        ranges: Array<ConsumerIrManager.CarrierFrequencyRange>?
+    ): Int {
+        if (ranges.isNullOrEmpty()) return requested
+        for (r in ranges) {
+            if (requested in r.minFrequency..r.maxFrequency) return requested
+        }
+        var best = requested
+        var bestDist = Int.MAX_VALUE
+        for (r in ranges) {
+            val clamped = requested.coerceIn(r.minFrequency, r.maxFrequency)
+            val dist = abs(clamped - requested)
+            if (dist < bestDist) {
+                bestDist = dist
+                best = clamped
+            }
+        }
+        return best
     }
 
     @Suppress("unused")
     fun nfcSetDiscoveryFromNative(active: Boolean) {
         nfcDiscovering = active
-        if (!active) closeActiveTag()
-        activityRef?.runOnUiThread { updateNfcReaderMode() }
+        Log.i("VWUG-NFC", "Discovery=$active")
+        if (!active) {
+            closeActiveTag()
+            nativeOnNfcTagRemoved()
+        }
+        activityRef?.runOnUiThread {
+            if (activityResumed) enableForegroundNfcReader()
+        }
     }
 
     @Suppress("unused")
@@ -190,13 +238,19 @@ class NativeBridge(private val context: Context) {
             return try {
                 activeNfcA?.let { tag ->
                     if (!tag.isConnected) tag.connect()
-                    tag.transceive(tx)
+                    val resp = tag.transceive(tx)
+                    // Android NfcA returns empty array on Type 2 WRITE (0xA2) ACK; BCM20791 NCI expects 0x0A.
+                    if (resp.isEmpty() && tx.isNotEmpty() && (tx[0].toInt() and 0xFF) == 0xA2) {
+                        byteArrayOf(0x0A)
+                    } else {
+                        resp
+                    }
                 } ?: activeNfcF?.let { tag ->
                     if (!tag.isConnected) tag.connect()
                     tag.transceive(tx)
                 }
             } catch (t: Throwable) {
-                Log.d(TAG, "NFC transceive ended (tag removed): ${t.message}")
+                Log.d("VWUG-NFC", "NFC transceive ended (tag removed): ${t.message}")
                 closeActiveTagLocked()
                 nativeOnNfcTagRemoved()
                 null
@@ -209,25 +263,23 @@ class NativeBridge(private val context: Context) {
         onProvisionProgressCb?.invoke(fraction, stage, detail)
     }
 
-    private fun updateNfcReaderMode() {
+    // Always keep Reader Mode active while foregrounded so Android's system NFC dispatcher
+    // never plays a sound or pops up "No supported application for this NFC tag".
+    private fun enableForegroundNfcReader() {
         val act = activityRef ?: return
         val adapter = nfcAdapter ?: return
         if (!adapter.isEnabled) return
         try {
-            if (nfcDiscovering) {
-                val flags = NfcAdapter.FLAG_READER_NFC_A or
-                    NfcAdapter.FLAG_READER_NFC_F or
-                    NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK or
-                    NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
-                val extras = Bundle().apply {
-                    putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, 250)
-                }
-                adapter.enableReaderMode(act, { tag -> handleNfcTag(tag) }, flags, extras)
-            } else {
-                adapter.disableReaderMode(act)
+            val flags = NfcAdapter.FLAG_READER_NFC_A or
+                NfcAdapter.FLAG_READER_NFC_F or
+                NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK or
+                NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
+            val extras = Bundle().apply {
+                putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, 250)
             }
+            adapter.enableReaderMode(act, { tag -> handleNfcTag(tag) }, flags, extras)
         } catch (t: Throwable) {
-            Log.w(TAG, "NFC reader mode update failed: ${t.message}")
+            Log.w("VWUG-NFC", "enableReaderMode failed: ${t.message}")
         }
     }
 

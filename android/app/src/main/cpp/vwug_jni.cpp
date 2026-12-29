@@ -144,6 +144,19 @@ public:
         }
         if (cur && run > 0) pushRun(run);
         if (pattern.empty()) return;
+        // Many Android ConsumerIr HALs (including Oplus/Qualcomm) require an even mark/space pair count.
+        if ((pattern.size() & 1u) != 0u) {
+            const int trailUs = (!cur && run > 0) ? std::max(500, int(std::lround(double(run) * bitUs))) : 1000;
+            pattern.push_back(trailUs);
+        }
+
+        __android_log_print(ANDROID_LOG_INFO, "VWUG-IR",
+                            "Send len=%u baud=%u mode=0x%x carrier=%u pulses=%zu first=[%d,%d,%d,%d]",
+                            length, baudRate, mode, carrierHz, pattern.size(),
+                            pattern.size() > 0 ? pattern[0] : 0,
+                            pattern.size() > 1 ? pattern[1] : 0,
+                            pattern.size() > 2 ? pattern[2] : 0,
+                            pattern.size() > 3 ? pattern[3] : 0);
 
         JniEnvGuard jg;
         if (!jg.env || !gBridgeObj || !gMidIrTransmit) return;
@@ -164,6 +177,7 @@ public:
     void SetDiscovery(bool active) override {
         const bool prev = discovering_.exchange(active, std::memory_order_acq_rel);
         if (prev == active) return;
+        __android_log_print(ANDROID_LOG_INFO, "VWUG-NFC", "SetDiscovery(%s)", active ? "true" : "false");
         JniEnvGuard jg;
         if (!jg.env || !gBridgeObj || !gMidNfcSetDiscovery) return;
         jg.env->CallVoidMethod(gBridgeObj, gMidNfcSetDiscovery, active ? JNI_TRUE : JNI_FALSE);
