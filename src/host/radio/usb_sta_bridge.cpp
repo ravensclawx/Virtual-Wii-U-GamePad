@@ -179,6 +179,8 @@ UsbStaStatus UsbStaBridge::Status() const {
     st.lastError = lastError_;
     if (st.active && sta_) {
         st.linked = sta_->IsLinked();
+        st.wakeListening = sta_->IsWakeListening();
+        st.wakeChannel = sta_->WakeChannel();
         st.ssid = sta_->ConnectedSsid();
         st.channel = sta_->CurrentChannel();
         st.rssi = sta_->Rssi();
@@ -213,6 +215,14 @@ int UsbStaBridge::Join(const uint8_t ownMac[6], const std::string& ssid, const s
         sta = sta_.get();
     }
     if (!sta) return 1;
+    {
+        std::lock_guard<std::mutex> lk(rxMutex_);
+        rxQueue_.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lk(txMutex_);
+        txQueue_.clear();
+    }
     const int rc = sta->Join(ownMac, ssid, key, outBssid, outChannel);
     if (rc == 0) {
         std::lock_guard<std::mutex> lk(stateMutex_);
@@ -229,6 +239,14 @@ void UsbStaBridge::Leave() {
         sta = sta_.get();
     }
     if (sta) sta->Leave();
+    {
+        std::lock_guard<std::mutex> lk(txMutex_);
+        txQueue_.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lk(rxMutex_);
+        rxQueue_.clear();
+    }
 }
 
 bool UsbStaBridge::SendEthernet(const uint8_t* ethFrame, size_t len) {

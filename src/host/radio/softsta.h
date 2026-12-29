@@ -85,6 +85,8 @@ public:
     bool SendWakePacket(const uint8_t* ethFrame, size_t len, const uint8_t key[16], uint8_t channelHint = 0);
     void ListenForWake(const uint8_t own[6], const uint8_t from[6], const uint8_t key[16], uint8_t channelHint = 0);
     void StopWakeListen() { wakeListen_.store(false, std::memory_order_release); }
+    bool IsWakeListening() const { return wakeListen_.load(std::memory_order_acquire); }
+    uint8_t WakeChannel() const { return wakeChannel_.load(std::memory_order_relaxed); }
     bool TakeWakeHeard() { return wakeHeard_.exchange(false, std::memory_order_acq_rel); }
 
     // Set/get last known Wii U channel (persisted by caller across restarts for instant reconnect/WoWL).
@@ -192,6 +194,7 @@ private:
 
     // Wake-on-wireless
     std::atomic<bool> wakeListen_{false}, wakeHeard_{false};
+    std::atomic<uint8_t> wakeChannel_{0};
     uint8_t wakeOwn_[6] = {}, wakeFrom_[6] = {}, wakeKey_[16] = {};
     std::atomic<bool> wakeTxStop_{false};
     std::thread wakeTxThread_;

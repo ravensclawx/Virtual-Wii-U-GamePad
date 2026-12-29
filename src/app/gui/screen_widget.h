@@ -17,6 +17,7 @@ public:
     explicit ScreenWidget(QWidget* parent = nullptr);
 
     void UpdateFrame(const uint8_t* rgba, bool powered);
+    void SetPowerOverlay(const QString& title, const QString& subtitle);
     void SetFullScreenMode(bool fs);
 
     bool TouchDown() const { return touchDown_; }
@@ -43,6 +44,8 @@ private:
     QImage image_;
     bool powered_ = false;
     bool fullScreen_ = false;
+    QString overlayTitle_;
+    QString overlaySubtitle_;
 
     bool touchDown_ = false;
     int touchX_ = 0, touchY_ = 0;

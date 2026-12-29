@@ -20,14 +20,32 @@ struct Input {
     bool touch = false; int tx = 0, ty = 0;   // screen coordinates, 0..853 and 0..479
 };
 
+enum class PowerState {
+    Off,
+    Standby,
+    Running,
+};
+
+struct Status {
+    PowerState power = PowerState::Off;
+    int bootMode = 0;               // 0=Normal, 5=Pairing, 9=TV Remote, 14=Quick Start / Standalone
+    uint8_t subParam0 = 0;          // 1 when Quick Start Menu was opened by Power button
+    bool wakeListening = false;     // WoWL listener active while in Standby
+    uint8_t wakeChannel = 0;
+    bool hasWakeMemory = false;     // Saved WoWL filter present in Wi-Fi memory
+};
+
 // Starts the GamePad from the system files in `dir` (flash.bin, uic_eeprom.bin). False with a message in
 // `error` when flash.bin is missing. `realtime` false: as fast as the host allows (tests). The GamePad is switched
 // on `onAfter` seconds of the console's time after the console (gamepad.cpp says why not at once).
-// `mode`: the mode the button controller starts the system chip in (0: the usual one).
+// `mode`: the mode the button controller starts the system chip in (0: the usual one, 14: standalone/Quick Start).
 // `startOff`: begin powered off (or in stand-by if its Wi-Fi chip holds a wake filter) until POWER, TV, SYNC or a wake packet.
-bool Start(const std::string& dir, bool realtime, double onAfter, std::string& error, int mode = 0, bool startOff = false);
+// `subParam0`: UIC 0x1b/0x1c start sub-parameter byte 0 (set to 1 with mode 14 to open Quick Start Menu directly).
+bool Start(const std::string& dir, bool realtime, double onAfter, std::string& error,
+           int mode = 0, bool startOff = false, uint8_t subParam0 = 0);
 void Stop();                                     // switches it off and writes what its flash holds
 bool Running();
+Status GetStatus();
 void SetInput(const Input& in);
 void Volume(int step);                           // the volume slider, up or down a step
 void SetVolume(int position);                    // the volume slider put at a place, 0 (lowest) .. 255 (highest)
@@ -43,6 +61,8 @@ void MotionSensed(const float acc[3], const float rate[3]);
 void MotionAtRest();                             // lying flat and still
 void PressSync();                                // the SYNC button on the back
 void PressTv();                                  // the TV button
+void PressQuickStart();                          // restart directly into Quick Start Menu (mode 14, subParam 1)
+void EnterStandby();                             // put GamePad into Standby (WoWL wake listening if paired)
 void Headphones(bool in);                        // a plug in the headphone socket
 bool HeadphonesIn();
 void Charger(bool in);                           // the AC adapter

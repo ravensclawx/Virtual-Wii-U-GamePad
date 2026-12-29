@@ -159,7 +159,7 @@ void MainWindow::BuildMenus() {
 
     // GamePad
     QMenu* pad = bar->addMenu("&GamePad");
-    auto* pwr = pad->addAction("Tap Power (Wake / Sleep)");
+    auto* pwr = pad->addAction("Tap Power (Wake / Quick Start)");
     pwr->setShortcut(ctrl(Qt::Key_P));
     pwr->setShortcutContext(Qt::ApplicationShortcut);
     addAction(pwr);
@@ -171,6 +171,22 @@ void MainWindow::BuildMenus() {
     addAction(pwrHold);
     connect(pwrHold, &QAction::triggered, this, [this] { padPowerUntil_ = HostSeconds() + 1.6; });
 
+    auto* qsm = pad->addAction("Open Quick Start Menu");
+    qsm->setShortcut(ctrlShift(Qt::Key_Q));
+    qsm->setShortcutContext(Qt::ApplicationShortcut);
+    addAction(qsm);
+    connect(qsm, &QAction::triggered, this, [this] {
+        gamepad::PressQuickStart();
+        UpdateStatusBar();
+    });
+
+    auto* standby = pad->addAction("Enter Standby (WoWL Listen)");
+    connect(standby, &QAction::triggered, this, [this] {
+        gamepad::EnterStandby();
+        UpdateStatusBar();
+    });
+
+    pad->addSeparator();
     auto* sync = pad->addAction("Press Sync (Pair with Wii U)");
     sync->setShortcut(ctrl(Qt::Key_Y));
     sync->setShortcutContext(Qt::ApplicationShortcut);
@@ -350,10 +366,15 @@ void MainWindow::ApplyConnection() {
     UpdateStatusBar();
 }
 
-bool MainWindow::StartGamepad(std::string& error) {
+bool MainWindow::StartGamepad(std::string& error, int mode, bool startOff, uint8_t subParam0) {
+    startMode_ = mode;
+    startOff_ = startOff;
+    startSubParam0_ = subParam0;
     const std::string padDir = (std::filesystem::path(dataFolder_) / "system" / "gamepad").string();
     ApplyConnection();
-    return gamepad::Start(padDir, /*realtime=*/true, /*onAfter=*/0.0, error);
+    const bool ok = gamepad::Start(padDir, /*realtime=*/true, /*onAfter=*/0.0, error, mode, startOff, subParam0);
+    UpdateStatusBar();
+    return ok;
 }
 
 void MainWindow::SetFullScreen(bool on) {
@@ -418,23 +439,61 @@ void MainWindow::Tick() {
 void MainWindow::UpdateStatusBar() {
     if (removeAmiiboAct_) removeAmiiboAct_->setEnabled(gamepad::TagPresent());
 
-    if (settings_.connection == ConnectionMode::UsbWifi) {
-        const auto st = host::radio::UsbStaBridge::Instance().Status();
-        if (st.active && st.linked) {
-            connStatus_->setText(QString("Wi-Fi: %1 · %2 · Ch %3 · %4 dBm")
-                .arg(Str(st.adapterName)).arg(Str(st.ssid)).arg(st.channel).arg(int(st.rssi)));
-        } else if (st.active) {
-            connStatus_->setText(QString("Wi-Fi: %1 · Searching (Press Ctrl+Y for SYNC)")
-                .arg(Str(st.adapterName)));
-        } else if (!st.lastError.empty()) {
-            connStatus_->setText(QString("Wi-Fi Error: %1").arg(Str(st.lastError)));
+#ifdef __APPLE__
+    constexpr const char* kMod = "Cmd";
+#else
+    constexpr const char* kMod = "Ctrl";
+#endif
+
+    const gamepad::Status padSt = gamepad::GetStatus();
+    const auto wifiSt = host::radio::UsbStaBridge::Instance().Status();
+
+    if (padSt.power == gamepad::PowerState::Standby) {
+        if (wifiSt.active && (wifiSt.wakeListening || padSt.wakeListening)) {
+            const uint8_t ch = wifiSt.wakeListening ? wifiSt.wakeChannel : padSt.wakeChannel;
+            connStatus_->setText(QString("Standby · WoWL Wake Listening (Ch %1) · Tap Power (%2+P) for Quick Start Menu")
+                .arg(ch).arg(kMod));
+            screen_->SetPowerOverlay(
+                "GamePad Standby (Quick Start Ready)",
+                QString("Listening for Wii U wake on Ch %1  ·  Press %2+P for Quick Start Menu")
+                    .arg(ch).arg(kMod));
         } else {
-            connStatus_->setText("Wi-Fi: No adapter active (Settings → Connection)");
+            connStatus_->setText(QString("Standby (Quick Start Ready) · Tap Power (%1+P) for Quick Start Menu").arg(kMod));
+            screen_->SetPowerOverlay(
+                "GamePad Standby (Quick Start Ready)",
+                QString("Press %1+P to open Quick Start Menu").arg(kMod));
         }
-    } else if (settings_.connection == ConnectionMode::UdpAir) {
-        connStatus_->setText(QString("UDP: %1:%2").arg(Str(settings_.udpHost)).arg(settings_.udpPort));
+    } else if (padSt.power == gamepad::PowerState::Off) {
+        connStatus_->setText(QString("GamePad Off · Tap Power (%1+P) to Power On").arg(kMod));
+        screen_->SetPowerOverlay(
+            "GamePad Powered Off",
+            QString("Press %1+P to power on  ·  %1+Shift+Q for Quick Start Menu").arg(kMod));
     } else {
-        connStatus_->setText("Standalone (Offline)");
+        screen_->SetPowerOverlay({}, {});
+        QString modePrefix;
+        if (padSt.bootMode == 14 && padSt.subParam0 == 1) modePrefix = "Quick Start Menu · ";
+        else if (padSt.bootMode == 14) modePrefix = "Waking · ";
+        else if (padSt.bootMode == 5) modePrefix = "Pairing (SYNC) · ";
+        else if (padSt.bootMode == 9) modePrefix = "TV Remote · ";
+
+        if (settings_.connection == ConnectionMode::UsbWifi) {
+            if (wifiSt.active && wifiSt.linked) {
+                connStatus_->setText(QString("%1Wi-Fi: %2 · %3 · Ch %4 · %5 dBm")
+                    .arg(modePrefix).arg(Str(wifiSt.adapterName)).arg(Str(wifiSt.ssid))
+                    .arg(wifiSt.channel).arg(int(wifiSt.rssi)));
+            } else if (wifiSt.active) {
+                connStatus_->setText(QString("%1Wi-Fi: %2 · Searching (%3+Y to Pair)")
+                    .arg(modePrefix).arg(Str(wifiSt.adapterName)).arg(kMod));
+            } else if (!wifiSt.lastError.empty()) {
+                connStatus_->setText(QString("%1Wi-Fi Error: %2").arg(modePrefix).arg(Str(wifiSt.lastError)));
+            } else {
+                connStatus_->setText(QString("%1Wi-Fi: No adapter active (Settings → Connection)").arg(modePrefix));
+            }
+        } else if (settings_.connection == ConnectionMode::UdpAir) {
+            connStatus_->setText(QString("%1UDP: %2:%3").arg(modePrefix).arg(Str(settings_.udpHost)).arg(settings_.udpPort));
+        } else {
+            connStatus_->setText(QString("%1Standalone (Offline)").arg(modePrefix));
+        }
     }
 
     QStringList tags;

@@ -7,7 +7,9 @@
 #include "gamepad/gamepad.h"
 #include "host/radio/usb_sta_bridge.h"
 #include <QApplication>
+#include <QImage>
 #include <QMessageBox>
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -31,7 +33,12 @@ void PrintHelp(const char* prog) {
         "  --scan [ssid]         Scan 5 GHz channels with the USB Wi-Fi adapter and exit\n"
         "  --wake-test [ch]      Send a WoWL wake burst from saved wake memory and scan for the Wii U\n"
         "  --udp <host:port>     Connect to a Virtual Wii U over UDP instead of USB Wi-Fi\n"
+        "  --quick-start         Boot directly into the Quick Start Menu (mode 14, subParam 1)\n"
+        "  --standby             Start in Standby (WoWL wake listening; Power opens Quick Start)\n"
+        "  --mode <n>            Boot UIC mode explicitly (0=normal, 5=sync, 9=tv, 14=standalone)\n"
         "  --headless [sec]      Run without GUI for [sec] seconds (default: until Ctrl+C)\n"
+        "  --tap-power <sec>     In headless mode, simulate tapping Power after <sec> seconds\n"
+        "  --shot <path.png>     In headless mode, save the final 854x480 screen frame to PNG\n"
         "  --debug <switches>    Enable debug switches (comma-separated, e.g. pad.print,pad.wifi)\n"
         "  --help                Show this help\n",
         VWUG_VERSION, prog);
@@ -49,6 +56,10 @@ int main(int argc, char** argv) {
     bool headless = false;
     int headlessSec = 0;
     int startMode = 0;
+    bool startOff = false;
+    uint8_t startSubParam0 = 0;
+    double tapPowerAtSec = -1.0;
+    std::string shotPath;
     bool overrideUsbLoc = false;
     uint32_t cliUsbLoc = 0;
     std::string cliUdp;
@@ -75,6 +86,16 @@ int main(int argc, char** argv) {
             cliUdp = argv[++i];
         } else if (arg == "--mode" && i + 1 < argc) {
             startMode = std::atoi(argv[++i]);
+        } else if (arg == "--quick-start") {
+            startMode = 14;
+            startSubParam0 = 1;
+            startOff = false;
+        } else if (arg == "--standby") {
+            startOff = true;
+        } else if (arg == "--tap-power" && i + 1 < argc) {
+            tapPowerAtSec = std::atof(argv[++i]);
+        } else if (arg == "--shot" && i + 1 < argc) {
+            shotPath = argv[++i];
         } else if (arg == "--headless") {
             headless = true;
             if (i + 1 < argc && argv[i + 1][0] != '-') {
@@ -192,21 +213,51 @@ int main(int argc, char** argv) {
             air_connect_udp(settings.udpHost.c_str(), settings.udpPort);
         }
         std::string err;
-        if (!gamepad::Start(padDir.string(), /*realtime=*/true, /*onAfter=*/0.0, err, startMode)) {
+        if (!gamepad::Start(padDir.string(), /*realtime=*/true, /*onAfter=*/0.0, err,
+                            startMode, startOff, startSubParam0)) {
             std::fprintf(stderr, "[HEADLESS] Failed to start GamePad: %s\n", err.c_str());
             return 1;
         }
         const auto start = std::chrono::steady_clock::now();
+        bool powerTapActive = false;
+        bool powerTapDone = false;
         while (!g_sigStop) {
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            if (headlessSec > 0 &&
-                std::chrono::steady_clock::now() - start >= std::chrono::seconds(headlessSec)) {
+            const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            if (tapPowerAtSec >= 0.0 && !powerTapDone) {
+                if (!powerTapActive && elapsed >= tapPowerAtSec) {
+                    gamepad::Input in{};
+                    in.power = true;
+                    gamepad::SetInput(in);
+                    powerTapActive = true;
+                    std::printf("[HEADLESS] Tapped Power at %.2f s\n", elapsed);
+                } else if (powerTapActive && elapsed >= tapPowerAtSec + 0.25) {
+                    gamepad::Input in{};
+                    gamepad::SetInput(in);
+                    powerTapActive = false;
+                    powerTapDone = true;
+                }
+            }
+            if (headlessSec > 0 && elapsed >= double(headlessSec)) {
                 break;
             }
         }
-        std::printf("[HEADLESS] Ran %llu GamePad cycles, screen gen=%llu\n",
+        if (!shotPath.empty()) {
+            std::vector<uint8_t> rgba(size_t(gamepad::kScreenWidth) * gamepad::kScreenHeight * 4, 0);
+            const bool powered = gamepad::Screen(rgba.data());
+            QImage img(rgba.data(), gamepad::kScreenWidth, gamepad::kScreenHeight,
+                       gamepad::kScreenWidth * 4, QImage::Format_RGBA8888);
+            const bool saved = img.save(QString::fromStdString(shotPath));
+            std::printf("[HEADLESS] Saved screenshot %s (%s, powered=%d)\n",
+                        shotPath.c_str(), saved ? "ok" : "FAILED", powered ? 1 : 0);
+        }
+        const auto st = gamepad::GetStatus();
+        std::printf("[HEADLESS] Ran %llu GamePad cycles, screen gen=%llu, power=%s, mode=%d, subParam0=%u, wakeListen=%d (ch=%u)\n",
                     static_cast<unsigned long long>(gamepad::Cycles()),
-                    static_cast<unsigned long long>(gamepad::ScreenGeneration()));
+                    static_cast<unsigned long long>(gamepad::ScreenGeneration()),
+                    st.power == gamepad::PowerState::Running ? "running" :
+                        (st.power == gamepad::PowerState::Standby ? "standby" : "off"),
+                    st.bootMode, unsigned(st.subParam0), st.wakeListening ? 1 : 0, unsigned(st.wakeChannel));
         gamepad::Stop();
         host::radio::UsbStaBridge::Instance().Stop();
         air_disconnect_udp();
@@ -229,7 +280,7 @@ int main(int argc, char** argv) {
 
     app::gui::MainWindow win(dataDir, settings);
     std::string err;
-    if (!win.StartGamepad(err)) {
+    if (!win.StartGamepad(err, startMode, startOff, startSubParam0)) {
         QMessageBox::critical(&win, "Virtual Wii U GamePad",
                               QString("Could not start GamePad firmware:\n%1").arg(QString::fromStdString(err)));
         return 1;

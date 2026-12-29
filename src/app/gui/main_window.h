@@ -25,7 +25,7 @@ public:
     MainWindow(std::string dataFolder, Settings settings);
     ~MainWindow() override;
 
-    bool StartGamepad(std::string& error);
+    bool StartGamepad(std::string& error, int mode = 0, bool startOff = false, uint8_t subParam0 = 0);
     void ApplyConnection();
 
 protected:
@@ -62,6 +62,9 @@ private:
     double padPowerUntil_ = 0.0;
     int statusTick_ = 0;
     bool wasMaximized_ = false;
+    int startMode_ = 0;
+    bool startOff_ = false;
+    uint8_t startSubParam0_ = 0;
 };
 
 } // namespace app::gui

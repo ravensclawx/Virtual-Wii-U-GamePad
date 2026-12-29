@@ -37,6 +37,14 @@ void ScreenWidget::UpdateFrame(const uint8_t* rgba, bool powered) {
     update();
 }
 
+void ScreenWidget::SetPowerOverlay(const QString& title, const QString& subtitle) {
+    if (overlayTitle_ != title || overlaySubtitle_ != subtitle) {
+        overlayTitle_ = title;
+        overlaySubtitle_ = subtitle;
+        if (!powered_) update();
+    }
+}
+
 void ScreenWidget::SetFullScreenMode(bool fs) {
     if (fullScreen_ != fs) {
         fullScreen_ = fs;
@@ -72,7 +80,24 @@ void ScreenWidget::paintEvent(QPaintEvent*) {
         p.setRenderHint(QPainter::SmoothPixmapTransform, true);
         p.drawImage(dst, image_);
     } else {
-        p.fillRect(dst, Qt::black);
+        p.fillRect(dst, QColor(14, 16, 20));
+        if (!overlayTitle_.isEmpty() || !overlaySubtitle_.isEmpty()) {
+            p.setRenderHint(QPainter::TextAntialiasing, true);
+            QFont titleFont = font();
+            titleFont.setPointSize(16);
+            titleFont.setWeight(QFont::DemiBold);
+            p.setFont(titleFont);
+            p.setPen(QColor(210, 218, 228));
+            const QRectF titleRect(dst.x() + 24, dst.center().y() - 34, dst.width() - 48, 30);
+            p.drawText(titleRect, Qt::AlignHCenter | Qt::AlignBottom, overlayTitle_);
+
+            QFont subFont = font();
+            subFont.setPointSize(12);
+            p.setFont(subFont);
+            p.setPen(QColor(140, 152, 168));
+            const QRectF subRect(dst.x() + 24, dst.center().y() + 6, dst.width() - 48, 48);
+            p.drawText(subRect, Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, overlaySubtitle_);
+        }
     }
 }
 

@@ -26,6 +26,8 @@ struct UsbStaEvent {
 struct UsbStaStatus {
     bool active = false;
     bool linked = false;
+    bool wakeListening = false;
+    uint8_t wakeChannel = 0;
     std::string adapterName;
     std::string ssid;
     uint8_t channel = 0;

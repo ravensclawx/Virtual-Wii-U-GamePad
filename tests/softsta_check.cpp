@@ -261,7 +261,53 @@ int main() {
     CHECK(ap.SendWakePacket(wakeEth.data(), wakeEth.size(), wakeKey));
     std::this_thread::sleep_for(std::chrono::milliseconds(60));
     CHECK(sta.TakeWakeHeard());
+    CHECK(!sta.IsWakeListening());
     std::printf("[PASS] Wake-on-Wireless (WoWL) CCMP wake burst & listen\n");
+
+    // ---- Test 4: Multi-cycle Disconnect -> Standby WoWL -> Reconnect (incl. channel switch) ----
+    for (int cycle = 0; cycle < 2; cycle++) {
+        const uint8_t nextCh = (cycle == 0) ? 48 : 149;
+        cfg.up = true;
+        cfg.channel = nextCh;
+        cfg.bwMhz = 20;
+        apSawJoin.store(false);
+        ap.Configure(cfg);
+
+        // Reconnect after wake/standby (even when AP switched channels)
+        CHECK(sta.Join(staMac, cfg.ssid, pmkHex, joinedBssid, &joinedCh) == 0);
+        CHECK(sta.IsLinked());
+        CHECK(joinedCh == nextCh);
+
+        // Verify encrypted traffic works on the new session
+        {
+            std::lock_guard<std::mutex> lk(evMu);
+            apRx.clear();
+            staRx.clear();
+        }
+        CHECK(sta.SendEthernet(hidEth.data(), hidEth.size()));
+        CHECK(ap.SendEthernet(vidEth.data(), vidEth.size()));
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        {
+            std::lock_guard<std::mutex> lk(evMu);
+            CHECK(apRx.size() == 1 && apRx[0] == hidEth);
+            CHECK(staRx.size() == 1 && staRx[0] == vidEth);
+        }
+
+        // Disconnect back to Standby + WoWL listen on nextCh
+        sta.Leave();
+        cfg.up = false;
+        ap.Configure(cfg);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+        sta.ListenForWake(staMac, apMac, wakeKey, nextCh);
+        CHECK(sta.IsWakeListening());
+        CHECK(sta.WakeChannel() == nextCh);
+        CHECK(ap.SendWakePacket(wakeEth.data(), wakeEth.size(), wakeKey));
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        CHECK(sta.TakeWakeHeard());
+        CHECK(!sta.IsWakeListening());
+    }
+    std::printf("[PASS] Multi-cycle Disconnect -> Standby WoWL -> Reconnect across channel changes\n");
 
     sta.Stop();
     ap.Stop();

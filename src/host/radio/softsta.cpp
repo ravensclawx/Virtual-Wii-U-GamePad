@@ -234,6 +234,7 @@ std::vector<ScannedNetwork> SoftSta::Scan(const uint8_t ownMac[6],
                                           const std::vector<uint8_t>& channels,
                                           const std::string& targetSsid) {
     if (!radio_ || !radio_->IsOpen()) return {};
+    StopWakeListen();
     StopWakeTx();
 
     // Build deduplicated 5 GHz channel list, prioritizing last known channel first.
@@ -683,9 +684,17 @@ void SoftSta::HandleEapolKeyLocked(const uint8_t* eapol, size_t len) {
 int SoftSta::Join(const uint8_t ownMac[6], const std::string& ssid, const std::string& key,
                   uint8_t outBssid[6], uint8_t* outChannel) {
     if (!radio_ || !radio_->IsOpen() || ssid.empty()) return 1;
+    StopWakeListen();
     StopWakeTx();
 
-    // 1. Find AP in recent scan results; if absent, run a targeted scan.
+    const bool wantSecured = !key.empty();
+    uint8_t parsedPmk[32] = {};
+    if (wantSecured && !crypto::ParsePmk(key, ssid, parsedPmk)) {
+        std::printf("[SoftSTA] Join: invalid PMK/passphrase for \"%s\"\n", ssid.c_str());
+        return 3;
+    }
+
+    // 1. Find AP in recent scan results; if absent (or if a cached entry fails Auth/Assoc), run a fresh targeted scan.
     auto findInScan = [&](ScannedNetwork& out) -> bool {
         std::lock_guard<std::mutex> lk(mutex_);
         const auto now = std::chrono::steady_clock::now();
@@ -698,117 +707,122 @@ int SoftSta::Join(const uint8_t ownMac[6], const std::string& ssid, const std::s
         return false;
     };
 
-    ScannedNetwork target;
-    if (!findInScan(target)) {
-        auto fresh = Scan(ownMac, {}, ssid);
-        bool ok = false;
-        for (const auto& net : fresh) {
-            if (net.ssid == ssid) { target = net; ok = true; break; }
-        }
-        if (!ok) {
-            std::printf("[SoftSTA] Join: network \"%s\" not found on 5 GHz\n", ssid.c_str());
-            return 1;
-        }
-    }
-
-    const bool wantSecured = !key.empty();
-    uint8_t parsedPmk[32] = {};
-    if (wantSecured && !crypto::ParsePmk(key, ssid, parsedPmk)) {
-        std::printf("[SoftSTA] Join: invalid PMK/passphrase for \"%s\"\n", ssid.c_str());
-        return 3;
-    }
-
-    {
-        std::lock_guard<std::mutex> lk(mutex_);
-        std::memcpy(ownMac_, ownMac, 6);
-        std::memcpy(bssid_, target.bssid, 6);
-        ssid_ = ssid;
-        bwMhz_ = target.bwMhz;
-        secOffset_ = target.secOffset;
-        secured_ = wantSecured;
-        hasPmk_ = wantSecured;
-        if (wantSecured) std::memcpy(pmk_, parsedPmk, 32);
-        hasGtk_ = false;
-        hasReplayCounter_ = false;
-        aid_ = 0;
-        txPn_ = 1;
-        std::memset(txSeq_, 0, sizeof(txSeq_));
-        for (auto& w : rxWin_) w.Reset();
-        groupRxWin_.Reset();
-        authFailed_ = assocFailed_ = handshakeFailed_ = false;
-        state_ = State::Authenticating;
-        if (target.beaconTsfUs) UpdateTsfLocked(target.beaconTsfUs);
-    }
-
-    lastKnownChannel_.store(target.channel, std::memory_order_relaxed);
-    curChannel_.store(target.channel, std::memory_order_relaxed);
-
-    // Tune radio to target AP channel & bandwidth (run IQK on operating channel) and set INFRA mode.
-    radio_->SetChannel(target.channel, target.bwMhz, target.secOffset, /*skipIqk=*/false);
-    radio_->SetStationMode(target.bssid, ownMac, /*linked=*/true);
-
-    std::printf("[SoftSTA] Joining \"%s\" (%02x:%02x:%02x:%02x:%02x:%02x) ch=%u (%u MHz) %s...\n",
-                ssid.c_str(), target.bssid[0], target.bssid[1], target.bssid[2],
-                target.bssid[3], target.bssid[4], target.bssid[5],
-                target.channel, target.bwMhz, wantSecured ? "WPA2-CCMP" : "Open/WPS");
-
-    const int retryMs = fastTestTimings_ ? 10 : 120;
-    const int maxAuthTries = 10;
-    const int maxAssocTries = 10;
-    const int wpaTimeoutMs = fastTestTimings_ ? 300 : 3500;
-
-    // 2. Authentication phase
-    {
-        std::unique_lock<std::mutex> lk(mutex_);
-        for (int tries = 0; tries < maxAuthTries && state_ == State::Authenticating && !authFailed_; tries++) {
-            SendAuthReqLocked();
-            stateCv_.wait_for(lk, std::chrono::milliseconds(retryMs), [&] {
-                return state_ != State::Authenticating || authFailed_ || !running_.load();
-            });
-        }
-        if (state_ != State::Associating) {
-            state_ = State::Idle;
-            scanResults_.erase(std::remove_if(scanResults_.begin(), scanResults_.end(),
-                                              [&](const ScannedNetwork& n) { return n.ssid == ssid; }),
-                               scanResults_.end());
-            std::printf("[SoftSTA] Authentication failed for \"%s\"\n", ssid.c_str());
-            return 2;
-        }
-
-        // 3. Association phase
-        for (int tries = 0; tries < maxAssocTries && state_ == State::Associating && !assocFailed_; tries++) {
-            SendAssocReqLocked();
-            stateCv_.wait_for(lk, std::chrono::milliseconds(retryMs), [&] {
-                return state_ != State::Associating || assocFailed_ || !running_.load();
-            });
-        }
-        if (state_ != State::Authorized && state_ != State::WaitM1 && state_ != State::WaitM3) {
-            state_ = State::Idle;
-            scanResults_.erase(std::remove_if(scanResults_.begin(), scanResults_.end(),
-                                              [&](const ScannedNetwork& n) { return n.ssid == ssid; }),
-                               scanResults_.end());
-            std::printf("[SoftSTA] Association failed for \"%s\"\n", ssid.c_str());
-            return 2;
-        }
-
-        // 4. Wait for Nintendo WPA2-PSK 4-way handshake if secured
-        if (wantSecured && state_ != State::Authorized) {
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(wpaTimeoutMs);
-            stateCv_.wait_until(lk, deadline, [&] {
-                return state_ == State::Authorized || handshakeFailed_ || state_ == State::Idle || !running_.load();
-            });
-            if (state_ != State::Authorized) {
-                SendDeauthLocked(15);
-                state_ = State::Idle;
-                std::printf("[SoftSTA] WPA2 4-way handshake timed out or failed for \"%s\"\n", ssid.c_str());
-                return 3;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        ScannedNetwork target;
+        const bool usedCached = (attempt == 0) && findInScan(target);
+        if (!usedCached) {
+            auto fresh = Scan(ownMac, {}, ssid);
+            bool ok = false;
+            for (const auto& net : fresh) {
+                if (net.ssid == ssid) { target = net; ok = true; break; }
+            }
+            if (!ok) {
+                std::printf("[SoftSTA] Join: network \"%s\" not found on 5 GHz\n", ssid.c_str());
+                return 1;
             }
         }
-    }
 
-    if (outBssid) std::memcpy(outBssid, target.bssid, 6);
-    if (outChannel) *outChannel = target.channel;
-    return 0;
+        {
+            std::lock_guard<std::mutex> lk(mutex_);
+            std::memcpy(ownMac_, ownMac, 6);
+            std::memcpy(bssid_, target.bssid, 6);
+            ssid_ = ssid;
+            bwMhz_ = target.bwMhz;
+            secOffset_ = target.secOffset;
+            secured_ = wantSecured;
+            hasPmk_ = wantSecured;
+            if (wantSecured) std::memcpy(pmk_, parsedPmk, 32);
+            hasGtk_ = false;
+            hasReplayCounter_ = false;
+            aid_ = 0;
+            txPn_ = 1;
+            std::memset(txSeq_, 0, sizeof(txSeq_));
+            for (auto& w : rxWin_) w.Reset();
+            groupRxWin_.Reset();
+            authFailed_ = assocFailed_ = handshakeFailed_ = false;
+            state_ = State::Authenticating;
+            if (target.beaconTsfUs) UpdateTsfLocked(target.beaconTsfUs);
+        }
+
+        lastKnownChannel_.store(target.channel, std::memory_order_relaxed);
+        curChannel_.store(target.channel, std::memory_order_relaxed);
+
+        // Tune radio to target AP channel & bandwidth (run IQK on operating channel) and set INFRA mode.
+        radio_->SetChannel(target.channel, target.bwMhz, target.secOffset, /*skipIqk=*/false);
+        radio_->SetStationMode(target.bssid, ownMac, /*linked=*/true);
+
+        std::printf("[SoftSTA] Joining \"%s\" (%02x:%02x:%02x:%02x:%02x:%02x) ch=%u (%u MHz) %s...\n",
+                    ssid.c_str(), target.bssid[0], target.bssid[1], target.bssid[2],
+                    target.bssid[3], target.bssid[4], target.bssid[5],
+                    target.channel, target.bwMhz, wantSecured ? "WPA2-CCMP" : "Open/WPS");
+
+        const int retryMs = fastTestTimings_ ? 10 : 120;
+        const int maxAuthTries = 10;
+        const int maxAssocTries = 10;
+        const int wpaTimeoutMs = fastTestTimings_ ? 300 : 3500;
+
+        // 2. Authentication phase
+        bool retryFreshScan = false;
+        {
+            std::unique_lock<std::mutex> lk(mutex_);
+            for (int tries = 0; tries < maxAuthTries && state_ == State::Authenticating && !authFailed_; tries++) {
+                SendAuthReqLocked();
+                stateCv_.wait_for(lk, std::chrono::milliseconds(retryMs), [&] {
+                    return state_ != State::Authenticating || authFailed_ || !running_.load();
+                });
+            }
+            if (state_ != State::Associating) {
+                state_ = State::Idle;
+                scanResults_.erase(std::remove_if(scanResults_.begin(), scanResults_.end(),
+                                                  [&](const ScannedNetwork& n) { return n.ssid == ssid; }),
+                                   scanResults_.end());
+                std::printf("[SoftSTA] Authentication failed for \"%s\"%s\n",
+                            ssid.c_str(), usedCached ? " (cached channel stale, rescanning)" : "");
+                if (usedCached) { retryFreshScan = true; }
+                else return 2;
+            }
+
+            // 3. Association phase
+            if (!retryFreshScan) {
+                for (int tries = 0; tries < maxAssocTries && state_ == State::Associating && !assocFailed_; tries++) {
+                    SendAssocReqLocked();
+                    stateCv_.wait_for(lk, std::chrono::milliseconds(retryMs), [&] {
+                        return state_ != State::Associating || assocFailed_ || !running_.load();
+                    });
+                }
+                if (state_ != State::Authorized && state_ != State::WaitM1 && state_ != State::WaitM3) {
+                    state_ = State::Idle;
+                    scanResults_.erase(std::remove_if(scanResults_.begin(), scanResults_.end(),
+                                                      [&](const ScannedNetwork& n) { return n.ssid == ssid; }),
+                                       scanResults_.end());
+                    std::printf("[SoftSTA] Association failed for \"%s\"%s\n",
+                                ssid.c_str(), usedCached ? " (cached channel stale, rescanning)" : "");
+                    if (usedCached) { retryFreshScan = true; }
+                    else return 2;
+                }
+            }
+
+            // 4. Wait for Nintendo WPA2-PSK 4-way handshake if secured
+            if (!retryFreshScan && wantSecured && state_ != State::Authorized) {
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(wpaTimeoutMs);
+                stateCv_.wait_until(lk, deadline, [&] {
+                    return state_ == State::Authorized || handshakeFailed_ || state_ == State::Idle || !running_.load();
+                });
+                if (state_ != State::Authorized) {
+                    SendDeauthLocked(15);
+                    state_ = State::Idle;
+                    std::printf("[SoftSTA] WPA2 4-way handshake timed out or failed for \"%s\"\n", ssid.c_str());
+                    return 3;
+                }
+            }
+        }
+        if (retryFreshScan) continue;
+
+        if (outBssid) std::memcpy(outBssid, target.bssid, 6);
+        if (outChannel) *outChannel = target.channel;
+        return 0;
+    }
+    return 2;
 }
 
 void SoftSta::Leave() {
@@ -963,7 +977,7 @@ void SoftSta::HandleRxFrame(const uint8_t* frame, size_t len, const RadioRxMeta&
                     std::printf("[SoftSTA] Wake RX from Wii U failed CCMP decrypt (fc=0x%04x len=%zu)\n", fc, len);
                 }
             }
-        } else {
+        } else if (forUs || isData) {
             static std::atomic<int> wakeOtherLogs{0};
             if (wakeOtherLogs.fetch_add(1) < 12) {
                 std::printf("[SoftSTA] WakeListen RX from Wii U: fc=0x%04x len=%zu a1=%02x:%02x:%02x:%02x:%02x:%02x (want %02x:%02x:%02x:%02x:%02x:%02x)\n",
@@ -1046,6 +1060,9 @@ void SoftSta::HandleRxFrame(const uint8_t* frame, size_t len, const RadioRxMeta&
                 std::printf("[SoftSTA] %s from Wii U AP (reason=%u)\n", sub == 10 ? "Disassoc" : "Deauth", reason);
                 const bool wasAuth = (state_ == State::Authorized);
                 state_ = State::Idle;
+                scanResults_.erase(std::remove_if(scanResults_.begin(), scanResults_.end(),
+                                                  [&](const ScannedNetwork& n) { return n.ssid == ssid_; }),
+                                   scanResults_.end());
                 tsfSynced_.store(false, std::memory_order_release);
                 if (wasAuth) fireLinkLost = true;
                 stateCv_.notify_all();
@@ -1293,6 +1310,7 @@ void SoftSta::ListenForWake(const uint8_t own[6], const uint8_t from[6], const u
     if (tuneCh < 36 || tuneCh > 177) tuneCh = 36;
     {
         std::lock_guard<std::mutex> lk(mutex_);
+        scanResults_.clear();
         std::memcpy(wakeKey_, key, 16);
         std::memcpy(wakeOwn_, own, 6);
         std::memcpy(wakeFrom_, from, 6);
@@ -1302,6 +1320,8 @@ void SoftSta::ListenForWake(const uint8_t own[6], const uint8_t from[6], const u
         radio->SetChannel(tuneCh, 20, 0, /*skipIqk=*/true);
         radio->SetStationMode(from, own, false);
     }
+    wakeChannel_.store(tuneCh, std::memory_order_relaxed);
+    curChannel_.store(tuneCh, std::memory_order_relaxed);
     wakeHeard_.store(false, std::memory_order_release);
     wakeListen_.store(true, std::memory_order_release);
     std::printf("[SoftSTA] Listening for Wii U wake packet on ch=%u from %02x:%02x:%02x:%02x:%02x:%02x\n",
@@ -1321,6 +1341,9 @@ void SoftSta::MaintenanceLoop() {
                 if (sinceRx > std::chrono::seconds(6)) {
                     std::printf("[SoftSTA] Beacon/link timeout from \"%s\"; declaring link lost\n", ssid_.c_str());
                     state_ = State::Idle;
+                    scanResults_.erase(std::remove_if(scanResults_.begin(), scanResults_.end(),
+                                                      [&](const ScannedNetwork& n) { return n.ssid == ssid_; }),
+                                       scanResults_.end());
                     tsfSynced_.store(false, std::memory_order_release);
                     fireLinkLost = true;
                 }
