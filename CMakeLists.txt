@@ -131,15 +131,19 @@ else()
     target_include_directories(vwug_core SYSTEM PRIVATE ${XBYAK_INCLUDE_DIR})
 endif()
 
-# Optional patched x264 for GamePad front camera H.264 encoding (tools/build_x264_drh.sh)
-set(VWUG_X264_DRH_DIR "${CMAKE_SOURCE_DIR}/build/x264-drh" CACHE PATH "Optional x264 built with third_party/x264-drh-mode.patch")
-if(NOT ANDROID AND EXISTS "${VWUG_X264_DRH_DIR}/libx264.a")
+# Optional patched x264 for GamePad front camera H.264 encoding (tools/build_x264_drh.sh / tools/build_x264_drh_android.sh)
+if(ANDROID)
+    set(VWUG_X264_DRH_DIR "${CMAKE_SOURCE_DIR}/build/x264-drh-android-arm64" CACHE PATH "Patched x264 for Android arm64-v8a")
+else()
+    set(VWUG_X264_DRH_DIR "${CMAKE_SOURCE_DIR}/build/x264-drh" CACHE PATH "Optional x264 built with third_party/x264-drh-mode.patch")
+endif()
+if(EXISTS "${VWUG_X264_DRH_DIR}/libx264.a")
     message(STATUS "GamePad camera encoder: patched x264 found at ${VWUG_X264_DRH_DIR}")
     set_source_files_properties(src/host/video/h264_encoder.cpp PROPERTIES
         COMPILE_DEFINITIONS VIRTUAL_WII_U_X264_DRH
         INCLUDE_DIRECTORIES "${VWUG_X264_DRH_DIR}")
     target_link_libraries(vwug_core PUBLIC "${VWUG_X264_DRH_DIR}/libx264.a")
-elseif(NOT ANDROID)
+else()
     message(STATUS "GamePad camera encoder: no patched x264 (run tools/build_x264_drh.sh to enable camera H.264 encoding)")
 endif()
 

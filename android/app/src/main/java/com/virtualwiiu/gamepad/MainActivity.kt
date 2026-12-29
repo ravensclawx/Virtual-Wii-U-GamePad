@@ -181,7 +181,9 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         configureImmersive()
         @Suppress("DEPRECATION")
-        hostSensors.setDisplayRotation(display?.rotation ?: android.view.Surface.ROTATION_90)
+        val rot = display?.rotation ?: android.view.Surface.ROTATION_90
+        hostSensors.setDisplayRotation(rot)
+        frontCamera.setDisplayRotation(rot)
         hostSensors.start()
         bridge.onActivityResume()
         usbWifi.scanConnected()

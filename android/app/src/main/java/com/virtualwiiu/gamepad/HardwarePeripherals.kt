@@ -289,6 +289,10 @@ class FrontCameraController(
     private val context: Context,
     private val bridge: NativeBridge,
 ) {
+    companion object {
+        private const val TAG = "VWUG-Cam"
+    }
+
     private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
     private var thread: HandlerThread? = null
     private var handler: Handler? = null
@@ -296,9 +300,15 @@ class FrontCameraController(
     private var captureSession: CameraCaptureSession? = null
     private var imageReader: ImageReader? = null
     private var running = false
+    private var sensorOrientation = 270
+    private var displayRotation = Surface.ROTATION_90
     private val rgbxBuf = ByteArray(640 * 480 * 4)
 
     @Volatile var permitted = false
+
+    fun setDisplayRotation(rotation: Int) {
+        displayRotation = rotation
+    }
 
     fun sync(wantCamera: Boolean) {
         val shouldRun = wantCamera && permitted
@@ -312,17 +322,29 @@ class FrontCameraController(
             cameraManager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) ==
                 CameraCharacteristics.LENS_FACING_FRONT
         } ?: return
+        val chars = cameraManager.getCameraCharacteristics(camId)
+        sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 270
+        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val sizes = map?.getOutputSizes(ImageFormat.YUV_420_888) ?: emptyArray()
+        val chosen = sizes.firstOrNull { it.width == 640 && it.height == 480 }
+            ?: sizes.filter { it.width >= 640 && it.height >= 480 }
+                .minByOrNull { it.width * it.height }
+            ?: sizes.firstOrNull()
+        val capW = chosen?.width ?: 640
+        val capH = chosen?.height ?: 480
+        Log.i(TAG, "Opening front camera id=$camId size=${capW}x${capH} sensorOri=$sensorOrientation rot=$displayRotation")
+
         running = true
         val ht = HandlerThread("VWUG-Cam").apply { start() }
         thread = ht
         val h = Handler(ht.looper)
         handler = h
 
-        val reader = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 2)
+        val reader = ImageReader.newInstance(capW, capH, ImageFormat.YUV_420_888, 2)
         reader.setOnImageAvailableListener({ r ->
             val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
             try {
-                yuv420ToRgbx(img, rgbxBuf)
+                yuv420ToRgbx640x480(img, rgbxBuf)
                 bridge.nativeSubmitCameraFrame(rgbxBuf)
             } finally {
                 img.close()
@@ -343,14 +365,22 @@ class FrontCameraController(
                                 addTarget(surface)
                             }
                             session.setRepeatingRequest(req.build(), null, h)
+                            Log.i(TAG, "Front camera streaming")
                         }
-                        override fun onConfigureFailed(session: CameraCaptureSession) { stop() }
+                        override fun onConfigureFailed(session: CameraCaptureSession) {
+                            Log.e(TAG, "Camera capture session configure failed")
+                            stop()
+                        }
                     }, h)
                 }
                 override fun onDisconnected(camera: CameraDevice) { stop() }
-                override fun onError(camera: CameraDevice, error: Int) { stop() }
+                override fun onError(camera: CameraDevice, error: Int) {
+                    Log.e(TAG, "Camera error $error")
+                    stop()
+                }
             }, h)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            Log.e(TAG, "openCamera failed: ${t.message}")
             stop()
         }
     }
@@ -368,9 +398,9 @@ class FrontCameraController(
         handler = null
     }
 
-    private fun yuv420ToRgbx(img: android.media.Image, dst: ByteArray) {
-        val w = minOf(img.width, 640)
-        val h = minOf(img.height, 480)
+    private fun yuv420ToRgbx640x480(img: android.media.Image, dst: ByteArray) {
+        val srcW = img.width
+        val srcH = img.height
         val yPlane = img.planes[0]
         val uPlane = img.planes[1]
         val vPlane = img.planes[2]
@@ -383,18 +413,32 @@ class FrontCameraController(
         val uPix = uPlane.pixelStride
         val vPix = vPlane.pixelStride
 
-        for (y in 0 until h) {
-            val uvY = y shr 1
-            for (x in 0 until w) {
-                val yv = (yBuf.get(y * yRow + x).toInt() and 0xFF) - 16
-                val uvX = x shr 1
+        val dispDeg = when (displayRotation) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+        // Front camera rotation relative to current landscape display
+        val rot = (sensorOrientation + dispDeg) % 360
+        val flip180 = (rot == 180)
+
+        for (dy in 0 until 480) {
+            val sy0 = (dy * srcH) / 480
+            val sy = if (flip180) (srcH - 1 - sy0) else sy0
+            val uvY = sy shr 1
+            for (dx in 0 until 640) {
+                val sx0 = (dx * srcW) / 640
+                val sx = if (flip180) (srcW - 1 - sx0) else sx0
+                val yv = (yBuf.get(sy * yRow + sx).toInt() and 0xFF) - 16
+                val uvX = sx shr 1
                 val u = (uBuf.get(uvY * uRow + uvX * uPix).toInt() and 0xFF) - 128
                 val v = (vBuf.get(uvY * vRow + uvX * vPix).toInt() and 0xFF) - 128
                 val c = 298 * yv
                 val r = ((c + 409 * v + 128) shr 8).coerceIn(0, 255)
                 val g = ((c - 100 * u - 208 * v + 128) shr 8).coerceIn(0, 255)
                 val b = ((c + 516 * u + 128) shr 8).coerceIn(0, 255)
-                val off = (y * 640 + x) * 4
+                val off = (dy * 640 + dx) * 4
                 dst[off] = r.toByte()
                 dst[off + 1] = g.toByte()
                 dst[off + 2] = b.toByte()
