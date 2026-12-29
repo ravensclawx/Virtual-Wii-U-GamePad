@@ -1,7 +1,10 @@
 #pragma once
 #if defined(__APPLE__)
+#include <dispatch/dispatch.h>
 #include <libkern/OSCacheControl.h>
 #include <mach/mach_time.h>
+#include <os/lock.h>
+#include <pthread.h>
 #else
 #include <cerrno>
 #include <cstddef>

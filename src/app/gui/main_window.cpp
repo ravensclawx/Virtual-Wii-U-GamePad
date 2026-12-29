@@ -64,7 +64,8 @@ MainWindow::MainWindow(std::string dataFolder, Settings settings)
     statusBar()->addPermanentWidget(hwStatus_);
 
     // Comfortable 1x GamePad size + chrome
-    resize(gamepad::kScreenWidth + 24, gamepad::kScreenHeight + menuBar()->sizeHint().height() + 48);
+    const int barH = menuBar()->isNativeMenuBar() ? 0 : menuBar()->sizeHint().height();
+    resize(gamepad::kScreenWidth + 24, gamepad::kScreenHeight + barH + 48);
     ApplyDarkTitleBar(this);
 
     controls_.SetConfig(inputCfg_);
@@ -146,12 +147,14 @@ void MainWindow::BuildMenus() {
     auto* scale1 = view->addAction("1× Native Size (854×480)");
     connect(scale1, &QAction::triggered, this, [this] {
         if (isFullScreen()) SetFullScreen(false);
-        resize(gamepad::kScreenWidth + 20, gamepad::kScreenHeight + menuBar()->sizeHint().height() + statusBar()->sizeHint().height() + 20);
+        const int barH = menuBar()->isNativeMenuBar() ? 0 : menuBar()->sizeHint().height();
+        resize(gamepad::kScreenWidth + 20, gamepad::kScreenHeight + barH + statusBar()->sizeHint().height() + 20);
     });
     auto* scale15 = view->addAction("1.5× Size (1281×720)");
     connect(scale15, &QAction::triggered, this, [this] {
         if (isFullScreen()) SetFullScreen(false);
-        resize(int(gamepad::kScreenWidth * 1.5) + 20, int(gamepad::kScreenHeight * 1.5) + menuBar()->sizeHint().height() + statusBar()->sizeHint().height() + 20);
+        const int barH = menuBar()->isNativeMenuBar() ? 0 : menuBar()->sizeHint().height();
+        resize(int(gamepad::kScreenWidth * 1.5) + 20, int(gamepad::kScreenHeight * 1.5) + barH + statusBar()->sizeHint().height() + 20);
     });
 
     // GamePad
@@ -357,13 +360,13 @@ void MainWindow::SetFullScreen(bool on) {
     if (on == isFullScreen()) return;
     if (on) {
         wasMaximized_ = isMaximized();
-        menuBar()->hide();
+        if (!menuBar()->isNativeMenuBar()) menuBar()->hide();
         statusBar()->hide();
         screen_->SetFullScreenMode(true);
         showFullScreen();
     } else {
         screen_->SetFullScreenMode(false);
-        menuBar()->show();
+        if (!menuBar()->isNativeMenuBar()) menuBar()->show();
         statusBar()->show();
         if (wasMaximized_) showMaximized();
         else showNormal();
@@ -452,7 +455,7 @@ void MainWindow::changeEvent(QEvent* e) {
         ApplyDarkTitleBar(this);
     } else if (e->type() == QEvent::WindowStateChange) {
         const bool fs = isFullScreen();
-        menuBar()->setVisible(!fs);
+        if (!menuBar()->isNativeMenuBar()) menuBar()->setVisible(!fs);
         statusBar()->setVisible(!fs);
         screen_->SetFullScreenMode(fs);
         if (fullScreenAct_) fullScreenAct_->setText(fs ? "Exit Full Screen" : "Enter Full Screen");
