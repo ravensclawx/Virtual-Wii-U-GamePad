@@ -67,7 +67,6 @@ public:
             }
         });
         form->Row("Profile", {profile_, saveProf, delProf});
-        form->Footer("Controllers with 6-axis IMU (Switch Pro, DualSense, DualShock 4) automatically provide GamePad motion.");
 
         static const struct { const char* section; int from; int to; } kGroups[] = {
             {"Buttons", pad_ctrl::A, pad_ctrl::Home},
@@ -91,8 +90,6 @@ public:
                 padBtns_[size_t(i)] = pb;
             }
         }
-        form->Footer("Left button: Keyboard · Right button: Controller. Press Esc to cancel or Delete to clear.");
-
         auto* resetBtn = new QPushButton("Reset Defaults");
         connect(resetBtn, &QPushButton::clicked, this, [this] {
             cfg_ = GamePadInputConfig::Defaults();

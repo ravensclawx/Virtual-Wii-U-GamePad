@@ -60,6 +60,13 @@ add_library(vwug_core STATIC
     src/gamepad/wifi.cpp
     src/host/posix.cpp
     src/host/net.cpp
+    src/host/audio_jack.cpp
+    src/host/nfc/usb_nfc.cpp
+    src/host/nfc/pcsc_nfc.cpp
+    src/host/nfc/pasori_nfc.cpp
+    src/host/ir/usb_ir.cpp
+    src/host/ir/irdroid_ir.cpp
+    src/host/ir/stir4200_ir.cpp
     src/host/video/ffmpeg_h264.cpp
     src/host/video/h264_encoder.cpp
     src/host/radio/radio_device.cpp
@@ -92,8 +99,15 @@ endif()
 
 target_include_directories(vwug_core PUBLIC src PRIVATE ${AVCODEC_INCLUDE_DIRS})
 target_link_libraries(vwug_core PUBLIC OpenSSL::Crypto PkgConfig::AVCODEC PkgConfig::LIBUSB Threads::Threads)
+if(APPLE)
+    target_link_libraries(vwug_core PUBLIC
+        "-framework CoreAudio"
+        "-framework PCSC"
+        "-framework IOKit"
+        "-framework CoreFoundation")
+endif()
 if(WIN32)
-    target_link_libraries(vwug_core PUBLIC ws2_32 iphlpapi)
+    target_link_libraries(vwug_core PUBLIC ws2_32 iphlpapi winscard)
 endif()
 target_compile_options(vwug_core PRIVATE -O3 ${VWUG_WARNINGS})
 
@@ -142,3 +156,8 @@ add_executable(softsta_check tests/softsta_check.cpp tests/support/softap.cpp)
 target_include_directories(softsta_check PRIVATE tests)
 target_link_libraries(softsta_check PRIVATE vwug_core)
 add_test(NAME softsta_check COMMAND softsta_check)
+
+add_executable(hardware_peripherals_check tests/hardware_peripherals_check.cpp)
+target_link_libraries(hardware_peripherals_check PRIVATE vwug_core)
+target_compile_options(hardware_peripherals_check PRIVATE ${VWUG_WARNINGS})
+add_test(NAME hardware_peripherals_check COMMAND hardware_peripherals_check)

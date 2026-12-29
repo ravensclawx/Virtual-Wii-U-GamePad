@@ -6,13 +6,13 @@
 #include "app/gui/setup_dialog.h"
 #include "app/prefs.h"
 #include "gamepad/gamepad.h"
+#include "host/audio_jack.h"
+#include "host/ir/usb_ir.h"
+#include "host/nfc/usb_nfc.h"
 #include "host/radio/usb_sta_bridge.h"
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDesktopServices>
-#include <QDir>
-#include <QFileDialog>
-#include <QFileInfo>
 #include <QKeyEvent>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -45,7 +45,6 @@ MainWindow::MainWindow(std::string dataFolder, Settings settings)
     setContextMenuPolicy(Qt::NoContextMenu);
 
 #ifdef Q_OS_MACOS
-    // Global application menu bar so it persists cleanly when Settings or About is focused.
     menus_ = new QMenuBar;
     menus_->setNativeMenuBar(true);
 #else
@@ -59,7 +58,6 @@ MainWindow::MainWindow(std::string dataFolder, Settings settings)
         controls_.AddMouseMotion(dp, dy, dt);
     };
     screen_->onMouseMotionEnd = [this] { controls_.EndMouseMotion(); };
-    screen_->onAmiiboDropped = [this](const std::string& path) { ScanAmiiboPath(path); };
 
     const int barH = menus_->isNativeMenuBar() ? 0 : menus_->sizeHint().height();
     resize(gamepad::kScreenWidth, gamepad::kScreenHeight + barH);
@@ -70,7 +68,7 @@ MainWindow::MainWindow(std::string dataFolder, Settings settings)
     audio_.Init(48000);
     audio_.SetPadPull(&gamepad::Speaker);
     ApplySettings();
-    SyncHostPower();
+    SyncHostState();
 
     qApp->installEventFilter(this);
     tickTimer_ = new QTimer(this);
@@ -86,6 +84,8 @@ MainWindow::~MainWindow() {
     delete menus_;
     menus_ = nullptr;
 #endif
+    gamepad::SetNfcDevice(nullptr);
+    gamepad::SetIrDevice(nullptr);
     HostCamera(false, &gamepad::Camera);
     audio_.UpdateMicrophone(false, &gamepad::Microphone);
     audio_.Shutdown();
@@ -96,7 +96,6 @@ MainWindow::~MainWindow() {
 void MainWindow::BuildMenus() {
     QMenuBar* bar = menus_;
     const auto ctrl = [](int k) { return QKeySequence(Qt::CTRL | k); };
-    const auto ctrlShift = [](int k) { return QKeySequence(Qt::CTRL | Qt::SHIFT | k); };
 
     auto makeCbs = [this]() -> DialogCallbacks {
         DialogCallbacks cbs;
@@ -146,7 +145,7 @@ void MainWindow::BuildMenus() {
     quitAct->setShortcut(QKeySequence::Quit);
     connect(quitAct, &QAction::triggered, this, [this] { close(); });
 
-    // View (on macOS, AppKit automatically appends native Enter Full Screen with zero duplicate)
+    // View (on macOS, AppKit appends native Enter Full Screen with zero duplicate)
     QMenu* view = bar->addMenu("&View");
     auto* actualSize = view->addAction("Actual Size");
     actualSize->setShortcut(ctrl(Qt::Key_0));
@@ -161,7 +160,7 @@ void MainWindow::BuildMenus() {
     connect(fullScreenAct_, &QAction::triggered, this, [this] { SetFullScreen(!isFullScreen()); });
 #endif
 
-    // GamePad (only real physical buttons + amiibo)
+    // GamePad (real physical hardware buttons only)
     QMenu* pad = bar->addMenu("&GamePad");
     auto* pwr = pad->addAction("Press Power");
     pwr->setShortcut(ctrl(Qt::Key_P));
@@ -177,25 +176,6 @@ void MainWindow::BuildMenus() {
     auto* tv = pad->addAction("Press TV");
     tv->setShortcut(ctrl(Qt::Key_T));
     connect(tv, &QAction::triggered, this, [] { gamepad::PressTv(); });
-
-    pad->addSeparator();
-    auto* scanAmiibo = pad->addAction("Scan amiibo…");
-    scanAmiibo->setShortcut(ctrl(Qt::Key_B));
-    connect(scanAmiibo, &QAction::triggered, this, [this] {
-        const QString start = Str(prefs::Get("LastFolder.Amiibo").value_or(QDir::homePath().toStdString()));
-        const QString path = QFileDialog::getOpenFileName(this, "Choose an amiibo dump (.bin)", start, "amiibo dumps (*.bin);;All files (*)");
-        if (!path.isEmpty()) {
-            prefs::Set("LastFolder.Amiibo", QFileInfo(path).absolutePath().toStdString());
-            ScanAmiiboPath(path.toStdString());
-        }
-    });
-    removeAmiiboAct_ = pad->addAction("Remove amiibo");
-    removeAmiiboAct_->setShortcut(ctrlShift(Qt::Key_B));
-    removeAmiiboAct_->setEnabled(false);
-    connect(removeAmiiboAct_, &QAction::triggered, this, [this] {
-        gamepad::Tag(nullptr);
-        if (removeAmiiboAct_) removeAmiiboAct_->setEnabled(false);
-    });
 
     // Window (standard macOS HIG)
     QMenu* winMenu = bar->addMenu("&Window");
@@ -216,11 +196,39 @@ void MainWindow::BuildMenus() {
 void MainWindow::ApplySettings() {
     audio_.SetSpeakerEnabled(settings_.speakerEnabled);
     gamepad::SetVolume(settings_.padVolume);
-    gamepad::Headphones(false);
+    ApplyPeripherals();
     RefreshOpenDialogs();
 }
 
-void MainWindow::SyncHostPower() {
+void MainWindow::ApplyPeripherals() {
+    if (settings_.padNfc != activeNfcEnabled_ || settings_.nfcDevice != activeNfcId_) {
+        activeNfcEnabled_ = settings_.padNfc;
+        activeNfcId_ = settings_.nfcDevice;
+        if (settings_.padNfc) {
+            std::string err;
+            auto dev = host::nfc::OpenReader(settings_.nfcDevice, err);
+            if (!dev && !err.empty()) std::fprintf(stderr, "[NFC] %s\n", err.c_str());
+            gamepad::SetNfcDevice(std::move(dev));
+        } else {
+            gamepad::SetNfcDevice(nullptr);
+        }
+    }
+
+    if (settings_.padIr != activeIrEnabled_ || settings_.irDevice != activeIrId_) {
+        activeIrEnabled_ = settings_.padIr;
+        activeIrId_ = settings_.irDevice;
+        if (settings_.padIr) {
+            std::string err;
+            auto dev = host::ir::OpenAdapter(settings_.irDevice, err);
+            if (!dev && !err.empty()) std::fprintf(stderr, "[IR] %s\n", err.c_str());
+            gamepad::SetIrDevice(std::move(dev));
+        } else {
+            gamepad::SetIrDevice(nullptr);
+        }
+    }
+}
+
+void MainWindow::SyncHostState() {
     int secs = 0, pct = -1;
     const SDL_PowerState ps = SDL_GetPowerInfo(&secs, &pct);
     const bool onAc = (ps != SDL_POWERSTATE_ON_BATTERY);
@@ -234,6 +242,7 @@ void MainWindow::SyncHostPower() {
         else level = 2;
     }
     gamepad::Battery(level);
+    gamepad::Headphones(host::HostHeadphonesConnected());
 }
 
 void MainWindow::ApplyConnection() {
@@ -267,14 +276,6 @@ void MainWindow::SetFullScreen(bool on) {
     if (fullScreenAct_) fullScreenAct_->setText(on ? "Exit Full Screen" : "Enter Full Screen");
 }
 
-void MainWindow::ScanAmiiboPath(const std::string& path) {
-    std::string err;
-    if (!gamepad::Tag(path.c_str(), &err)) {
-        QMessageBox::warning(this, "Unable to scan amiibo", Str(err));
-    }
-    if (removeAmiiboAct_) removeAmiiboAct_->setEnabled(gamepad::TagPresent());
-}
-
 void MainWindow::Tick() {
     const bool pwrOverride = (HostSeconds() < padPowerUntil_);
     controls_.SetHostPadsEnabled(true);
@@ -300,10 +301,9 @@ void MainWindow::Tick() {
     HostCamera(settings_.padCamera && gamepad::CameraOn(), &gamepad::Camera, settings_.cameraDevice);
     audio_.UpdateMicrophone(settings_.padMicrophone && gamepad::MicrophoneOn(), &gamepad::Microphone, settings_.micDevice);
 
-    if (removeAmiiboAct_) removeAmiiboAct_->setEnabled(gamepad::TagPresent());
-    if (++powerTick_ >= 120) {
-        powerTick_ = 0;
-        SyncHostPower();
+    if (++hostPollTick_ >= 120) {
+        hostPollTick_ = 0;
+        SyncHostState();
     }
 }
 

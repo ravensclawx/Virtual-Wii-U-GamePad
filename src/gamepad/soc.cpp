@@ -376,6 +376,7 @@ struct Soc::Impl final : Services, cpu::Arm926Bus, soc::SpiDevice, soc::Memory {
         decoder.Tick(cycles);
         uart.Tick();
         {   // the NFC chip's interrupt line: an input pin, low while the chip has something to be read
+            nfc->Tick();
             uint32_t& p = misc[0x510c];
             if (!(p & 0x200)) p = nfc->InterruptLow() ? p & ~0x100u : p | 0x100u;
         }

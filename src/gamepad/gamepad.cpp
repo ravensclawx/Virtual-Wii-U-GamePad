@@ -37,17 +37,17 @@ constexpr int kSlice = 100000;          // under a millisecond at a time, so the
 // ---- what outlives a restart of the system chip
 FlashImage g_flash;                     // the flash chip's contents
 std::string g_dir;                      // the folder of the GamePad's system files
-std::shared_ptr<TagImage> g_tag;        // held across chip restarts
+std::shared_ptr<NfcDevice> g_nfcDevice; // physical USB NFC reader held across chip restarts
 bool g_paced = true;
 double g_onAfter = 0;
 int g_startMode = 0;
 bool g_startOff = false;
 
 std::thread g_thread; bool g_started = false;
-std::atomic<bool> g_stop{ false }, g_tagChanged{ false };
+std::atomic<bool> g_stop{ false }, g_nfcChanged{ false };
 std::atomic<int> g_special{ -1 };
 std::atomic<unsigned long long> g_cycles{ 0 };
-std::mutex g_lock;                      // guards: g_want, g_screen, g_tag, g_status
+std::mutex g_lock;                      // guards: g_want, g_screen, g_nfcDevice, g_status
 UicInput g_want;
 Status g_status;
 int g_activeBootMode = 0;
@@ -87,7 +87,7 @@ struct Powered {
             std::fprintf(stderr, ")\n");
         };
         std::lock_guard<std::mutex> hold(g_lock);
-        nfc.Tag(g_tag);
+        nfc.SetDevice(g_nfcDevice);
     }
     ~Powered() { air_clear(AIR_STATION); }
 };
@@ -372,9 +372,9 @@ void Thread() {
             usbWakeArmed = false;
             uic.PressSpecial(sp);
         }
-        if (g_tagChanged.exchange(false)) {
+        if (g_nfcChanged.exchange(false)) {
             std::lock_guard<std::mutex> hold(g_lock);
-            g_on->nfc.Tag(g_tag);
+            g_on->nfc.SetDevice(g_nfcDevice);
         }
         if (uic.poweredOff) {
             // Off: nothing runs until POWER is pressed anew, or, in stand-by, until the Wi-Fi chip's filter lets
@@ -566,21 +566,16 @@ bool ChargerIn() { std::lock_guard<std::mutex> hold(g_lock); return g_want.power
 void Battery(int level) { std::lock_guard<std::mutex> hold(g_lock); g_want.battery_level = uint8_t(std::clamp(level, 1, 6)); }
 int BatteryLevel() { std::lock_guard<std::mutex> hold(g_lock); return g_want.battery_level; }
 
-bool Tag(const char* path, std::string* error) {
-    std::string why;
-    auto image = path ? TagImage::Load(path, why) : nullptr;
-    if (path && !image) {
-        if (error) *error = why;
-        else std::fprintf(stderr, "[nfc] %s\n", why.c_str());
-        return false;
-    }
+void SetNfcDevice(std::shared_ptr<NfcDevice> device) {
     std::lock_guard<std::mutex> hold(g_lock);
-    g_tag = std::move(image);
-    g_tagChanged.store(true);
-    return true;
+    g_nfcDevice = std::move(device);
+    g_nfcChanged.store(true);
 }
 
-bool TagPresent() { std::lock_guard<std::mutex> hold(g_lock); return bool(g_tag); }
+std::shared_ptr<NfcDevice> GetNfcDevice() {
+    std::lock_guard<std::mutex> hold(g_lock);
+    return g_nfcDevice;
+}
 
 uint64_t ScreenGeneration() { return g_screenGeneration.load(std::memory_order_acquire); }
 

@@ -14,6 +14,10 @@ struct Settings {
     std::string cameraDevice;
     bool padMicrophone = false;
     std::string micDevice;
+    bool padNfc = false;
+    std::string nfcDevice;
+    bool padIr = false;
+    std::string irDevice;
 
     static Settings Load();
     void Save() const;

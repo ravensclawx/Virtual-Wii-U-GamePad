@@ -1,12 +1,7 @@
 #include "app/gui/screen_widget.h"
-#include "app/gui/design.h"
-#include <QDragEnterEvent>
-#include <QDropEvent>
-#include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QTouchEvent>
-#include <QUrl>
 #include <algorithm>
 #include <cstring>
 
@@ -20,7 +15,6 @@ ScreenWidget::ScreenWidget(QWidget* parent)
     setFocusPolicy(Qt::StrongFocus);
     setAttribute(Qt::WA_OpaquePaintEvent);
     setAttribute(Qt::WA_AcceptTouchEvents);
-    setAcceptDrops(true);
     setMouseTracking(false);
 }
 
@@ -132,7 +126,8 @@ void ScreenWidget::mouseReleaseEvent(QMouseEvent* e) {
 }
 
 bool ScreenWidget::event(QEvent* e) {
-    if (e->type() == QEvent::TouchBegin || e->type() == QEvent::TouchUpdate || e->type() == QEvent::TouchEnd || e->type() == QEvent::TouchCancel) {
+    if (e->type() == QEvent::TouchBegin || e->type() == QEvent::TouchUpdate ||
+        e->type() == QEvent::TouchEnd || e->type() == QEvent::TouchCancel) {
         auto* te = static_cast<QTouchEvent*>(e);
         if (e->type() == QEvent::TouchEnd || e->type() == QEvent::TouchCancel || te->points().isEmpty()) {
             touchDown_ = false;
@@ -149,20 +144,6 @@ bool ScreenWidget::event(QEvent* e) {
         return true;
     }
     return QWidget::event(e);
-}
-
-void ScreenWidget::dragEnterEvent(QDragEnterEvent* e) {
-    if (e->mimeData()->hasUrls()) e->acceptProposedAction();
-}
-
-void ScreenWidget::dropEvent(QDropEvent* e) {
-    for (const QUrl& url : e->mimeData()->urls()) {
-        if (url.isLocalFile() && onAmiiboDropped) {
-            onAmiiboDropped(url.toLocalFile().toStdString());
-            break;
-        }
-    }
-    e->acceptProposedAction();
 }
 
 } // namespace app::gui

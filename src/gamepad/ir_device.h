@@ -3,9 +3,8 @@
 // 0xF0004C80, IRQ 5, DMA device 6). Receives bytes leaving the IR LED (paced by UART2's bit rate)
 // and supplies bytes arriving at the IR photodiode.
 //
-// Used today for GamePad-to-GamePad UDP bridging (local auto-paired via host::InstanceLink or
-// explicit --debug pad.ir.link=LOCAL:[HOST:]PEER), and designed so future IR peripherals (such as
-// the Wii Fit U Fit Meter or a 3DS IR bridge) plug straight into the same hardware boundary.
+// Connects physical USB infrared transceivers (Irdroid / USB Infrared Toy for 38 kHz TV Remote
+// blasting, SigmaTel STIr4200 for SIR IrDA such as Wii Fit U Fit Meter) straight to UART2.
 #include <cstdint>
 
 namespace gamepad {

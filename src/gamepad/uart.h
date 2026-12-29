@@ -26,9 +26,9 @@
 //
 // MODELLED: the registers above; every byte the port is given is taken as sent (pad.ir shows them with the
 // port's settings); the transmitter-empty and receive interrupts; and a pluggable gamepad::IrDevice boundary
-// for what is held in front of the IR window (another GamePad via host::InstanceLink symmetric pairing or
-// --debug pad.ir.link=LOCAL:[HOST:]PEER, or future peripherals like the Wii Fit U Fit Meter). Without an
-// active IR device/peer nothing arrives, so receives end by the firmware's own time limit. ASSUMPTIONS: that
+// for what is held in front of the IR window (physical USB IR transceivers such as Irdroid /
+// USB Infrared Toy for TV Remote blasting or SigmaTel STIr4200 for SIR IrDA). Without an active
+// IR device nothing arrives, so receives end by the firmware's own time limit. ASSUMPTIONS: that
 // the port does not see its own light (a real one may receive what it sends: not known); what +0x24, +0x30
 // and the mode bits do to the light.
 //

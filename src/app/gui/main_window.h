@@ -33,10 +33,10 @@ protected:
 private:
     void BuildMenus();
     void ApplySettings();
-    void SyncHostPower();
+    void ApplyPeripherals();
+    void SyncHostState();
     void SetFullScreen(bool on);
     void Tick();
-    void ScanAmiiboPath(const std::string& path);
 
     std::string dataFolder_;
     Settings settings_;
@@ -47,14 +47,19 @@ private:
     QMenuBar* menus_ = nullptr;
     ScreenWidget* screen_ = nullptr;
     QTimer* tickTimer_ = nullptr;
-    QAction *fullScreenAct_ = nullptr, *removeAmiiboAct_ = nullptr;
+    QAction* fullScreenAct_ = nullptr;
 
     std::array<bool, SDL_SCANCODE_COUNT> keys_{};
     std::vector<uint8_t> rgbaBuf_;
     uint64_t lastScreenGen_ = 0;
     double padPowerUntil_ = 0.0;
-    int powerTick_ = 0;
+    int hostPollTick_ = 0;
     bool wasMaximized_ = false;
+
+    bool activeNfcEnabled_ = false;
+    std::string activeNfcId_;
+    bool activeIrEnabled_ = false;
+    std::string activeIrId_;
 };
 
 } // namespace app::gui

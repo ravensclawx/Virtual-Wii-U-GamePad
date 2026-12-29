@@ -3,6 +3,8 @@
 #include "app/camera.h"
 #include "app/gui/design.h"
 #include "gamepad/gamepad.h"
+#include "host/ir/usb_ir.h"
+#include "host/nfc/usb_nfc.h"
 #include "host/radio/usb_sta_bridge.h"
 #include <QAbstractItemView>
 #include <QAction>
@@ -32,7 +34,7 @@ QComboBox* MakePopup(int width = 240) {
     return c;
 }
 
-// Native macOS-style Settings window: unified titlebar + centered icon toolbar + stacked panes.
+// Native macOS-style Settings window: unified titlebar + centered icon toolbar (General | Devices | Controls).
 class SettingsWindow final : public QMainWindow {
 public:
     SettingsWindow(Settings& settings, GamePadInputConfig& input, DialogCallbacks cbs, QWidget* parent)
@@ -42,7 +44,6 @@ public:
         setAttribute(Qt::WA_DeleteOnClose, false);
         setUnifiedTitleAndToolBarOnMac(true);
 
-        // Toolbar with native macOS Settings pane icons
         toolbar_ = new QToolBar(this);
         toolbar_->setMovable(false);
         toolbar_->setFloatable(false);
@@ -63,6 +64,10 @@ public:
         generalAct_->setChecked(true);
         grp->addAction(generalAct_);
 
+        devicesAct_ = toolbar_->addAction("Devices");
+        devicesAct_->setCheckable(true);
+        grp->addAction(devicesAct_);
+
         controlsAct_ = toolbar_->addAction("Controls");
         controlsAct_->setCheckable(true);
         grp->addAction(controlsAct_);
@@ -76,10 +81,10 @@ public:
         stack_ = new QStackedWidget(this);
         setCentralWidget(stack_);
 
-        // ---- Pane 0: General
+        // ---- Pane 0: General (Wireless + Audio)
         auto* genForm = new Form(500);
 
-        genForm->Section("5 GHz USB Wi-Fi");
+        genForm->Section("Wireless");
         adapter_ = MakePopup(240);
         genForm->Row("Adapter", adapter_);
 
@@ -103,13 +108,6 @@ public:
         volLabel_->setFont(mono);
         genForm->Row("Volume", {volSlider_, volLabel_});
 
-        genForm->Section("Camera & Microphone");
-        camera_ = MakePopup(240);
-        genForm->Row("Camera", camera_);
-        mic_ = MakePopup(240);
-        genForm->Row("Microphone", mic_);
-        genForm->Footer("Host battery and power state are forwarded to the GamePad automatically.");
-
         connect(adapter_, &QComboBox::activated, this, [this] {
             if (refreshing_) return;
             settings_.usbWifiLocation = adapter_->currentData().toUInt();
@@ -119,6 +117,22 @@ public:
         });
         connect(speakerOn_, &QAbstractButton::toggled, this, [this] { AudioChanged(); });
         connect(volSlider_, &QSlider::valueChanged, this, [this] { AudioChanged(); });
+
+        generalPane_ = genForm;
+        stack_->addWidget(generalPane_);
+
+        // ---- Pane 1: Devices (Camera, Microphone, NFC Reader, Infrared)
+        auto* devForm = new Form(500);
+        devForm->Section("Peripherals");
+        camera_ = MakePopup(240);
+        devForm->Row("Camera", camera_);
+        mic_ = MakePopup(240);
+        devForm->Row("Microphone", mic_);
+        nfc_ = MakePopup(240);
+        devForm->Row("NFC Reader", nfc_);
+        ir_ = MakePopup(240);
+        devForm->Row("Infrared", ir_);
+
         connect(camera_, &QComboBox::activated, this, [this] {
             if (refreshing_) return;
             const QVariant v = camera_->currentData();
@@ -135,16 +149,33 @@ public:
             settings_.Save();
             if (cbs_.onSettingsChanged) cbs_.onSettingsChanged();
         });
+        connect(nfc_, &QComboBox::activated, this, [this] {
+            if (refreshing_) return;
+            const QVariant v = nfc_->currentData();
+            settings_.padNfc = !v.isNull();
+            settings_.nfcDevice = v.isNull() ? std::string() : v.toString().toStdString();
+            settings_.Save();
+            if (cbs_.onSettingsChanged) cbs_.onSettingsChanged();
+        });
+        connect(ir_, &QComboBox::activated, this, [this] {
+            if (refreshing_) return;
+            const QVariant v = ir_->currentData();
+            settings_.padIr = !v.isNull();
+            settings_.irDevice = v.isNull() ? std::string() : v.toString().toStdString();
+            settings_.Save();
+            if (cbs_.onSettingsChanged) cbs_.onSettingsChanged();
+        });
 
-        generalPane_ = ScrollBody(genForm);
-        stack_->addWidget(generalPane_);
+        devicesPane_ = devForm;
+        stack_->addWidget(devicesPane_);
 
-        // ---- Pane 1: Controls
+        // ---- Pane 2: Controls
         controlsPane_ = CreateControlsTab(input, cbs_, stack_);
         stack_->addWidget(controlsPane_);
 
         connect(generalAct_, &QAction::triggered, this, [this] { SelectPane(0); });
-        connect(controlsAct_, &QAction::triggered, this, [this] { SelectPane(1); });
+        connect(devicesAct_, &QAction::triggered, this, [this] { SelectPane(1); });
+        connect(controlsAct_, &QAction::triggered, this, [this] { SelectPane(2); });
 
         SelectPane(0);
         if (parent) move(parent->frameGeometry().center() - rect().center());
@@ -152,9 +183,14 @@ public:
 
         auto* timer = new QTimer(this);
         connect(timer, &QTimer::timeout, this, [this] {
-            if (isVisible() && !adapter_->view()->isVisible()) {
+            if (!isVisible()) return;
+            if (stack_->currentIndex() == 0 && !adapter_->view()->isVisible()) {
                 RefreshAdapters();
                 RefreshWifiStatus();
+            } else if (stack_->currentIndex() == 1 &&
+                       !camera_->view()->isVisible() && !mic_->view()->isVisible() &&
+                       !nfc_->view()->isVisible() && !ir_->view()->isVisible()) {
+                RefreshPeripherals();
             }
         });
         timer->start(2000);
@@ -170,32 +206,7 @@ public:
         volLabel_->setText(QString("%1%").arg(int(std::lround(settings_.padVolume / 255.0 * 100.0))));
         volSlider_->setEnabled(settings_.speakerEnabled);
 
-        camera_->clear();
-        camera_->addItem("Disabled", QVariant());
-        camera_->addItem("Default", QString());
-        int camIdx = settings_.padCamera ? 1 : 0;
-        for (const auto& name : ListCameras()) {
-            const QString qn = Str(name);
-            camera_->addItem(qn, qn);
-            if (settings_.padCamera && !settings_.cameraDevice.empty() && settings_.cameraDevice == name) {
-                camIdx = camera_->count() - 1;
-            }
-        }
-        camera_->setCurrentIndex(camIdx);
-
-        mic_->clear();
-        mic_->addItem("Disabled", QVariant());
-        mic_->addItem("Default", QString());
-        int micIdx = settings_.padMicrophone ? 1 : 0;
-        for (const auto& name : Audio::ListMicrophones()) {
-            const QString qn = Str(name);
-            mic_->addItem(qn, qn);
-            if (settings_.padMicrophone && !settings_.micDevice.empty() && settings_.micDevice == name) {
-                micIdx = mic_->count() - 1;
-            }
-        }
-        mic_->setCurrentIndex(micIdx);
-
+        RefreshPeripherals();
         RefreshControlsTab(controlsPane_);
         refreshing_ = false;
     }
@@ -221,18 +232,21 @@ private:
     void UpdateToolbarIcons() {
         const QColor ink = palette().color(QPalette::WindowText);
         if (generalAct_) generalAct_->setIcon(GlyphIcon(Glyph::GamePad, ink, 22));
+        if (devicesAct_) devicesAct_->setIcon(GlyphIcon(Glyph::Antenna, ink, 22));
         if (controlsAct_) controlsAct_->setIcon(GlyphIcon(Glyph::Controller, ink, 22));
     }
 
     void SelectPane(int idx) {
         stack_->setCurrentIndex(idx);
-        setWindowTitle(idx == 0 ? "General" : "Controls");
+        const char* titles[] = { "General", "Devices", "Controls" };
+        setWindowTitle(titles[idx]);
         const int tbH = toolbar_ ? toolbar_->sizeHint().height() : 52;
         if (idx == 0) {
-            setFixedWidth(520);
-            setMinimumHeight(440);
-            setMaximumHeight(520);
-            resize(520, std::max(440, generalPane_->sizeHint().height() + tbH));
+            const int h = generalPane_->sizeHint().height() + tbH;
+            setFixedSize(500, h);
+        } else if (idx == 1) {
+            const int h = devicesPane_->sizeHint().height() + tbH;
+            setFixedSize(500, h);
         } else {
             setFixedWidth(540);
             setMinimumHeight(520);
@@ -285,6 +299,75 @@ private:
         }
     }
 
+    void RefreshPeripherals() {
+        const bool wasRef = refreshing_;
+        refreshing_ = true;
+
+        camera_->clear();
+        camera_->addItem("Disabled", QVariant());
+        camera_->addItem("Default", QString());
+        int camIdx = settings_.padCamera ? 1 : 0;
+        for (const auto& name : ListCameras()) {
+            const QString qn = Str(name);
+            camera_->addItem(qn, qn);
+            if (settings_.padCamera && !settings_.cameraDevice.empty() && settings_.cameraDevice == name) {
+                camIdx = camera_->count() - 1;
+            }
+        }
+        camera_->setCurrentIndex(camIdx);
+
+        mic_->clear();
+        mic_->addItem("Disabled", QVariant());
+        mic_->addItem("Default", QString());
+        int micIdx = settings_.padMicrophone ? 1 : 0;
+        for (const auto& name : Audio::ListMicrophones()) {
+            const QString qn = Str(name);
+            mic_->addItem(qn, qn);
+            if (settings_.padMicrophone && !settings_.micDevice.empty() && settings_.micDevice == name) {
+                micIdx = mic_->count() - 1;
+            }
+        }
+        mic_->setCurrentIndex(micIdx);
+
+        nfc_->clear();
+        nfc_->addItem("Disabled", QVariant());
+        nfc_->addItem("Auto-select", QString());
+        int nfcIdx = settings_.padNfc ? 1 : 0;
+        bool nfcFound = false;
+        for (const auto& r : host::nfc::ListReaders()) {
+            nfc_->addItem(Str(r.displayName), Str(r.id));
+            if (settings_.padNfc && !settings_.nfcDevice.empty() && settings_.nfcDevice == r.id) {
+                nfcIdx = nfc_->count() - 1;
+                nfcFound = true;
+            }
+        }
+        if (settings_.padNfc && !settings_.nfcDevice.empty() && !nfcFound) {
+            nfc_->addItem(Str(settings_.nfcDevice) + " (Unplugged)", Str(settings_.nfcDevice));
+            nfcIdx = nfc_->count() - 1;
+        }
+        nfc_->setCurrentIndex(nfcIdx);
+
+        ir_->clear();
+        ir_->addItem("Disabled", QVariant());
+        ir_->addItem("Auto-select", QString());
+        int irIdx = settings_.padIr ? 1 : 0;
+        bool irFound = false;
+        for (const auto& a : host::ir::ListAdapters()) {
+            ir_->addItem(Str(a.displayName), Str(a.id));
+            if (settings_.padIr && !settings_.irDevice.empty() && settings_.irDevice == a.id) {
+                irIdx = ir_->count() - 1;
+                irFound = true;
+            }
+        }
+        if (settings_.padIr && !settings_.irDevice.empty() && !irFound) {
+            ir_->addItem(Str(settings_.irDevice) + " (Unplugged)", Str(settings_.irDevice));
+            irIdx = ir_->count() - 1;
+        }
+        ir_->setCurrentIndex(irIdx);
+
+        refreshing_ = wasRef;
+    }
+
     void AudioChanged() {
         if (refreshing_) return;
         settings_.speakerEnabled = speakerOn_->isChecked();
@@ -298,10 +381,10 @@ private:
     Settings& settings_;
     DialogCallbacks cbs_;
     QToolBar* toolbar_ = nullptr;
-    QAction *generalAct_ = nullptr, *controlsAct_ = nullptr;
+    QAction *generalAct_ = nullptr, *devicesAct_ = nullptr, *controlsAct_ = nullptr;
     QStackedWidget* stack_ = nullptr;
-    QWidget *generalPane_ = nullptr, *controlsPane_ = nullptr;
-    QComboBox *adapter_ = nullptr, *camera_ = nullptr, *mic_ = nullptr;
+    QWidget *generalPane_ = nullptr, *devicesPane_ = nullptr, *controlsPane_ = nullptr;
+    QComboBox *adapter_ = nullptr, *camera_ = nullptr, *mic_ = nullptr, *nfc_ = nullptr, *ir_ = nullptr;
     QLabel *wifiStatus_ = nullptr, *volLabel_ = nullptr;
     Switch* speakerOn_ = nullptr;
     QSlider* volSlider_ = nullptr;

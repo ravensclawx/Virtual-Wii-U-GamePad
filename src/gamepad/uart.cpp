@@ -10,7 +10,6 @@
 #include "gamepad/gamepad.h"
 #include "gamepad/ir_device.h"
 #include "gamepad/uart.h"
-#include "host/net.h"
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -27,101 +26,6 @@ namespace {
 
 std::mutex g_irDeviceMu;
 std::shared_ptr<IrDevice> g_irDevice;
-
-// STAND-IN for infrared light between two GamePads' UART2 IR ports over loopback/IPv4 UDP.
-// Supports explicit --debug pad.ir.link=LOCAL:[HOST:]PEER or runtime SetIrDevice().
-class UdpIrBridge final : public IrDevice {
-public:
-    UdpIrBridge() = default;
-    ~UdpIrBridge() override { Close(); }
-
-    bool OpenStatic(const char* spec) {
-        if (!spec || !*spec) return false;
-        std::string s(spec);
-        std::string host = "127.0.0.1";
-        int localPort = 0, peerPort = 0;
-        const size_t c1 = s.find(':');
-        if (c1 == std::string::npos) {
-            fprintf(stderr, "[ir] pad.ir.link expects LOCAL_PORT:[HOST:]PEER_PORT (got \"%s\")\n", spec);
-            return false;
-        }
-        localPort = std::atoi(s.substr(0, c1).c_str());
-        const size_t c2 = s.find(':', c1 + 1);
-        if (c2 == std::string::npos) {
-            peerPort = std::atoi(s.substr(c1 + 1).c_str());
-        } else {
-            host = s.substr(c1 + 1, c2 - c1 - 1);
-            peerPort = std::atoi(s.substr(c2 + 1).c_str());
-        }
-        if (localPort <= 0 || localPort > 65535 || peerPort <= 0 || peerPort > 65535) {
-            fprintf(stderr, "[ir] invalid pad.ir.link ports in \"%s\"\n", spec);
-            return false;
-        }
-        host::net::Init();
-        int fd = host::net::OpenSocket(AF_INET, SOCK_DGRAM, 0);
-        if (fd < 0) { fprintf(stderr, "[ir] could not open UDP socket\n"); return false; }
-        int yes = 1;
-        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&yes), sizeof yes);
-        sockaddr_in bindAddr{};
-        bindAddr.sin_family = AF_INET;
-        bindAddr.sin_addr.s_addr = htonl(INADDR_ANY);
-        bindAddr.sin_port = htons(uint16_t(localPort));
-        if (bind(fd, reinterpret_cast<const sockaddr*>(&bindAddr), sizeof bindAddr) != 0) {
-            fprintf(stderr, "[ir] could not bind UDP port %d\n", localPort);
-            host::net::CloseSocket(fd);
-            return false;
-        }
-        host::net::SetNonBlocking(fd);
-        peer_ = {};
-        peer_.sin_family = AF_INET;
-        peer_.sin_port = htons(uint16_t(peerPort));
-        if (inet_pton(AF_INET, host.c_str(), &peer_.sin_addr) != 1) {
-            fprintf(stderr, "[ir] invalid peer IP \"%s\"\n", host.c_str());
-            host::net::CloseSocket(fd);
-            return false;
-        }
-        sock_ = fd;
-        havePeer_ = true;
-        fprintf(stderr, "[ir] link bound :%d <-> %s:%d\n", localPort, host.c_str(), peerPort);
-        return true;
-    }
-
-    void Close() {
-        if (sock_ >= 0) {
-            host::net::CloseSocket(sock_);
-            sock_ = -1;
-        }
-        havePeer_ = false;
-    }
-
-    bool Active() const { return sock_ >= 0; }
-
-    void Send(const uint8_t* data, uint32_t length, uint32_t /*baudRate*/, uint32_t mode) override {
-        if (sock_ < 0 || !data || length == 0) return;
-        if ((mode & 3u) == 3u) return; // TV Remote 38 kHz pulse stream is not IrDA data
-        if (!havePeer_) return;
-        host::net::SendTo(sock_, data, length, reinterpret_cast<const sockaddr*>(&peer_), sizeof peer_);
-    }
-
-    uint32_t Receive(uint8_t* dst, uint32_t maxLen) override {
-        if (sock_ < 0 || !dst || maxLen == 0) return 0;
-        sockaddr_in from{};
-        socklen_t fromLen = sizeof from;
-        const long n = host::net::RecvFrom(sock_, dst, maxLen, reinterpret_cast<sockaddr*>(&from), &fromLen);
-        return n > 0 ? uint32_t(n) : 0u;
-    }
-
-    void ClearReceive() override {
-        if (sock_ < 0) return;
-        uint8_t discard[2048];
-        while (host::net::RecvFrom(sock_, discard, sizeof discard, nullptr, nullptr) > 0) {}
-    }
-
-private:
-    int sock_ = -1;
-    bool havePeer_ = false;
-    sockaddr_in peer_{};
-};
 
 } // namespace
 
@@ -164,8 +68,7 @@ struct Uart::Impl {
 
     IrDevice* ActiveIrDevice(std::shared_ptr<IrDevice>& hold) {
         hold = GetIrDevice();
-        if (hold) return hold.get();
-        return udp_ir.Active() ? static_cast<IrDevice*>(&udp_ir) : nullptr;
+        return hold.get();
     }
 
     void SendByte(int ch, uint8_t b) {
@@ -200,13 +103,12 @@ struct Uart::Impl {
     }
 
     /* ---- The infrared port (uart.h). What it sends is kept until the port has been quiet for a while and then
-       shown (pad.ir). Outgoing bytes are delivered to the active IrDevice (custom gamepad::SetIrDevice,
-       explicit --debug pad.ir.link, or automatic host::InstanceLink symmetric peer) after their wire time. */
+       shown (pad.ir). Outgoing bytes are delivered to the active physical IrDevice (gamepad::SetIrDevice)
+       after their wire time. */
     static constexpr int kIr = 2, kIrLine = 5;
     static constexpr size_t kIrRxCap = 65536;
     const bool ir_trace = debug::Value("pad.ir") != nullptr;
     std::vector<uint8_t> ir_sent; uint64_t ir_total = 0; int ir_quiet = 0;
-    UdpIrBridge udp_ir;
     struct PendingIrTx { uint64_t due; uint32_t baud; uint32_t mode; std::vector<uint8_t> data; };
     std::deque<PendingIrTx> ir_tx_queue;
     std::vector<uint8_t> ir_pio_tx;
@@ -383,7 +285,6 @@ struct Uart::Impl {
 
     explicit Impl(Services& soc) : soc(soc) {
         soc.Map(0xf0004c00, 0xc0, "uart", [this](uint32_t off, int size) { return Read(off, size); }, [this](uint32_t off, uint32_t val, int size) { Write(off, val, size); });
-        if (const char* link = debug::Value("pad.ir.link"); link && *link) udp_ir.OpenStatic(link);
         if (!debug::Value("pad.uart.pty")) return;
 #if defined(_WIN32)
         fprintf(stderr, "[uart] pad.uart.pty: Windows has no pseudo-terminals; UART1 is not connected (use pad.uart to see what it sends)\n");
@@ -400,7 +301,6 @@ struct Uart::Impl {
 #endif
     }
     ~Impl() {
-        udp_ir.Close();
         if (pty >= 0) close(pty);
         if (pty_slave >= 0) close(pty_slave);
     }

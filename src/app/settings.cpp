@@ -18,6 +18,10 @@ Settings Settings::Load() {
     s.cameraDevice = prefs::Get("Devices.CameraName").value_or("");
     s.padMicrophone = prefs::GetBool("Devices.Microphone", false);
     s.micDevice = prefs::Get("Devices.MicrophoneName").value_or("");
+    s.padNfc = prefs::GetBool("Devices.Nfc", false);
+    s.nfcDevice = prefs::Get("Devices.NfcId").value_or("");
+    s.padIr = prefs::GetBool("Devices.Ir", false);
+    s.irDevice = prefs::Get("Devices.IrId").value_or("");
     return s;
 }
 
@@ -31,6 +35,10 @@ void Settings::Save() const {
     prefs::Set("Devices.CameraName", cameraDevice);
     prefs::Set("Devices.Microphone", padMicrophone ? "1" : "0");
     prefs::Set("Devices.MicrophoneName", micDevice);
+    prefs::Set("Devices.Nfc", padNfc ? "1" : "0");
+    prefs::Set("Devices.NfcId", nfcDevice);
+    prefs::Set("Devices.Ir", padIr ? "1" : "0");
+    prefs::Set("Devices.IrId", irDevice);
 }
 
 } // namespace app

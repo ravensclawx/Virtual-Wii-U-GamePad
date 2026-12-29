@@ -12,8 +12,9 @@ A standalone, hardware-emulated **Wii U GamePad** that runs Nintendo's official 
   - Bidirectional Wake-on-Wireless (WoWL), Standby, Quick Start Menu, and live OTA language/firmware flashing
 - **Display & Touchscreen:** 854×480 @ 60 Hz FFmpeg H.264 decode, aspect-preserving scaling, native full screen, mouse/touch resistive input.
 - **Input, Rumble & Motion:** Keyboard + SDL3 game controllers (Switch Pro, DualSense, DualShock 4, Xbox, etc.) with profiles, force-feedback rumble, and automatic 6-axis IMU accel/gyro passthrough.
-- **Audio, Mic, Camera & Power:** 48 kHz stereo GamePad speaker, host microphone input, host webcam input (with optional patched `x264` via `tools/build_x264_drh.sh`), and automatic host battery/AC power reporting.
-- **amiibo (NFC):** Scan raw 540-byte NTAG215 `.bin` dumps (`Cmd+B` / `Ctrl+B` or drag-and-drop) with atomic `.written` writeback.
+- **Audio, Mic, Camera & Power:** 48 kHz stereo GamePad speaker, host microphone input, host webcam input (with optional patched `x264` via `tools/build_x264_drh.sh`), automatic CoreAudio headphone detection (wired 3.5 mm jack and Bluetooth), and automatic host battery/AC power reporting.
+- **Physical USB NFC Readers:** Plug-and-play USB NFC passthrough for both **NFC-A Type 2 (amiibo / NTAG215)** and **NFC-F FeliCa (Japanese Suica / PASMO / ICOCA IC cards)** via macOS/Windows PC/SC (`ACR122U`, `ACR1252U`, `Sony PaSoRi RC-S300`, `Identiv uTrust 3700 F`) and direct `libusb` (`Sony PaSoRi RC-S380`).
+- **Physical USB Infrared Transceivers:** Plug-and-play USB IR passthrough for TV Remote 38 kHz blasting (`Irdroid` / `USB Infrared Toy v2`) and raw SIR IrDA (`SigmaTel STIr4200` over `libusb`).
 
 ## Building
 
@@ -58,7 +59,7 @@ virtual-wii-u-gamepad --headless [sec] # run without GUI
 ## Pairing with a Real Wii U
 
 1. Plug in your supported 5 GHz RTL8822BU USB Wi-Fi adapter (e.g. NETGEAR A6150).
-2. Run `virtual-wii-u-gamepad` and complete the Setup Assistant (or import existing `flash.bin` + `uic_eeprom.bin`).
+2. Run `virtual-wii-u-gamepad` and complete the firmware download using the Wii U Common Key.
 3. Press **SYNC** twice on your real Wii U console until the 4 pairing symbols appear on your TV.
 4. Press **SYNC** (`Cmd+Y` / `Ctrl+Y` or `GamePad → Press Sync`) and click the matching 4 symbols on the touchscreen.
 

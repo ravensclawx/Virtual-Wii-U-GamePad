@@ -10,6 +10,7 @@
 namespace gamepad {
 
 class IrDevice;
+class NfcDevice;
 
 inline constexpr int kScreenWidth = 854, kScreenHeight = 480;
 
@@ -67,9 +68,10 @@ bool ChargerIn();
 // The battery's charge: 6 full .. 2 low, and 1 empty, at which the firmware switches the GamePad off.
 void Battery(int level);
 int BatteryLevel();
-bool TagPresent();
-bool Tag(const char* path, std::string* error = nullptr);                      // a tag dump on the NFC reader; null takes it away
-// Sets a custom infrared device in front of the GamePad's top IR window (null restores default / local peer link).
+// Attaches a physical USB NFC reader backend (null disables external NFC tags).
+void SetNfcDevice(std::shared_ptr<NfcDevice> device);
+std::shared_ptr<NfcDevice> GetNfcDevice();
+// Sets a physical infrared transceiver in front of the GamePad's top IR window.
 void SetIrDevice(std::shared_ptr<IrDevice> device);
 std::shared_ptr<IrDevice> GetIrDevice();
 // The screen as it is now: kScreenWidth x kScreenHeight, bytes R G B A.

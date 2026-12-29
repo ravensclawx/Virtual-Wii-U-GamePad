@@ -1,14 +1,11 @@
 #pragma once
 // Qt6 GamePad display widget (854x480) with aspect-preserving smooth scaling,
-// left-click/touch resistive touchscreen input, right-drag motion/gyro fallback,
-// and drag-and-drop amiibo (.bin) loading.
+// left-click/touch resistive touchscreen input, and right-drag motion fallback.
 #include "gamepad/gamepad.h"
 #include <QElapsedTimer>
 #include <QImage>
 #include <QWidget>
 #include <functional>
-#include <string>
-#include <vector>
 
 namespace app::gui {
 
@@ -25,7 +22,6 @@ public:
 
     std::function<void(float dPitchRad, float dYawRad, float dtSec)> onMouseMotion;
     std::function<void()> onMouseMotionEnd;
-    std::function<void(const std::string& path)> onAmiiboDropped;
 
 protected:
     void paintEvent(QPaintEvent* e) override;
@@ -33,8 +29,6 @@ protected:
     void mouseMoveEvent(QMouseEvent* e) override;
     void mouseReleaseEvent(QMouseEvent* e) override;
     bool event(QEvent* e) override;
-    void dragEnterEvent(QDragEnterEvent* e) override;
-    void dropEvent(QDropEvent* e) override;
 
 private:
     QRectF ScreenRect() const;

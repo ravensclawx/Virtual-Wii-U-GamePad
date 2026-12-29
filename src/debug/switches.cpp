@@ -106,7 +106,6 @@ const Switch kSwitches[] = {
     { "pad.i2c", "every I2C transfer" },
     { "pad.i2c.pc", "with pad.i2c, who is talking" },
     { "pad.ir", "the infrared port (what it is set to and what it sends) and the Sensor Bar lights" },
-    { "pad.ir.link", "=LOCAL_PORT:[HOST:]PEER_PORT: bridge the GamePad's infrared port over UDP to another instance" },
     { "pad.irq", "interrupt lines as they are first raised" },
     { "pad.lcd", "the screen controller's layer switches" },
     { "pad.lcd.frames", "=FROM-TO (ms): the pictures shown in that time" },
