@@ -5,14 +5,17 @@
 #include "gamepad/gamepad.h"
 #include "host/radio/usb_sta_bridge.h"
 #include <QAbstractItemView>
+#include <QAction>
+#include <QActionGroup>
 #include <QComboBox>
 #include <QDialog>
+#include <QKeyEvent>
 #include <QLabel>
-#include <QMessageBox>
-#include <QPushButton>
+#include <QMainWindow>
 #include <QSlider>
-#include <QTabWidget>
+#include <QStackedWidget>
 #include <QTimer>
+#include <QToolBar>
 #include <QVBoxLayout>
 #include <cmath>
 
@@ -22,34 +25,63 @@ namespace {
 
 QString Str(const std::string& s) { return QString::fromStdString(s); }
 
-QComboBox* MakeCombo(int width = 250) {
+QComboBox* MakePopup(int width = 240) {
     auto* c = new QComboBox;
     c->setFixedWidth(width);
     c->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     return c;
 }
 
-class SettingsDialog {
+// Native macOS-style Settings window: unified titlebar + centered icon toolbar + stacked panes.
+class SettingsWindow final : public QMainWindow {
 public:
-    SettingsDialog(Settings& settings, GamePadInputConfig& input, DialogCallbacks cbs, QWidget* parent)
-        : settings_(settings), cbs_(std::move(cbs)) {
-        window_ = new QDialog(parent, Qt::Window | Qt::WindowTitleHint | Qt::WindowCloseButtonHint);
-        window_->setObjectName("settingsWindow");
-        window_->setWindowTitle("Settings");
-        window_->setAttribute(Qt::WA_DeleteOnClose, false);
+    SettingsWindow(Settings& settings, GamePadInputConfig& input, DialogCallbacks cbs, QWidget* parent)
+        : QMainWindow(nullptr, Qt::Window | Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
+          settings_(settings), cbs_(std::move(cbs)) {
+        setObjectName("settingsWindow");
+        setAttribute(Qt::WA_DeleteOnClose, false);
+        setUnifiedTitleAndToolBarOnMac(true);
 
-        auto* root = new QVBoxLayout(window_);
-        root->setContentsMargins(12, 12, 12, 12);
+        // Toolbar with native macOS Settings pane icons
+        toolbar_ = new QToolBar(this);
+        toolbar_->setMovable(false);
+        toolbar_->setFloatable(false);
+        toolbar_->setContextMenuPolicy(Qt::PreventContextMenu);
+        toolbar_->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        toolbar_->setIconSize(QSize(24, 24));
+        addToolBar(Qt::TopToolBarArea, toolbar_);
 
-        tabs_ = new QTabWidget(window_);
+        auto* leftSpacer = new QWidget;
+        leftSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        toolbar_->addWidget(leftSpacer);
 
-        // ---- General Tab (USB Wi-Fi, Audio, Camera & Mic)
+        auto* grp = new QActionGroup(this);
+        grp->setExclusive(true);
+
+        generalAct_ = toolbar_->addAction("General");
+        generalAct_->setCheckable(true);
+        generalAct_->setChecked(true);
+        grp->addAction(generalAct_);
+
+        controlsAct_ = toolbar_->addAction("Controls");
+        controlsAct_->setCheckable(true);
+        grp->addAction(controlsAct_);
+
+        auto* rightSpacer = new QWidget;
+        rightSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        toolbar_->addWidget(rightSpacer);
+
+        UpdateToolbarIcons();
+
+        stack_ = new QStackedWidget(this);
+        setCentralWidget(stack_);
+
+        // ---- Pane 0: General
         auto* genForm = new Form(500);
 
         genForm->Section("5 GHz USB Wi-Fi");
-        adapter_ = MakeCombo(220);
-        auto* refreshBtn = new QPushButton("Refresh");
-        genForm->Row("Adapter", {adapter_, refreshBtn});
+        adapter_ = MakePopup(240);
+        genForm->Row("Adapter", adapter_);
 
         wifiStatus_ = new QLabel("Idle");
         wifiStatus_->setWordWrap(true);
@@ -58,34 +90,36 @@ public:
 
         genForm->Section("Audio");
         speakerOn_ = new Switch;
-        genForm->Row("Speaker Output", speakerOn_);
+        genForm->Row("Speaker", speakerOn_);
 
         volSlider_ = new QSlider(Qt::Horizontal);
         volSlider_->setRange(0, 255);
-        volSlider_->setFixedWidth(180);
+        volSlider_->setFixedWidth(186);
         volLabel_ = new QLabel("100%");
-        volLabel_->setMinimumWidth(44);
+        volLabel_->setMinimumWidth(volLabel_->fontMetrics().horizontalAdvance("100%") + 6);
         volLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        QFont mono = volLabel_->font();
+        mono.setStyleHint(QFont::Monospace);
+        volLabel_->setFont(mono);
         genForm->Row("Volume", {volSlider_, volLabel_});
 
         genForm->Section("Camera & Microphone");
-        camera_ = MakeCombo(250);
+        camera_ = MakePopup(240);
         genForm->Row("Camera", camera_);
-        mic_ = MakeCombo(250);
+        mic_ = MakePopup(240);
         genForm->Row("Microphone", mic_);
-        genForm->Footer("Host battery and AC power state are forwarded to the GamePad automatically.");
+        genForm->Footer("Host battery and power state are forwarded to the GamePad automatically.");
 
-        QObject::connect(refreshBtn, &QPushButton::clicked, adapter_, [this] { RefreshAdapters(); });
-        QObject::connect(adapter_, &QComboBox::activated, adapter_, [this] {
+        connect(adapter_, &QComboBox::activated, this, [this] {
             if (refreshing_) return;
             settings_.usbWifiLocation = adapter_->currentData().toUInt();
             settings_.Save();
             if (cbs_.onConnectionChanged) cbs_.onConnectionChanged();
             RefreshWifiStatus();
         });
-        QObject::connect(speakerOn_, &QAbstractButton::toggled, speakerOn_, [this] { AudioChanged(); });
-        QObject::connect(volSlider_, &QSlider::valueChanged, volSlider_, [this] { AudioChanged(); });
-        QObject::connect(camera_, &QComboBox::activated, camera_, [this] {
+        connect(speakerOn_, &QAbstractButton::toggled, this, [this] { AudioChanged(); });
+        connect(volSlider_, &QSlider::valueChanged, this, [this] { AudioChanged(); });
+        connect(camera_, &QComboBox::activated, this, [this] {
             if (refreshing_) return;
             const QVariant v = camera_->currentData();
             settings_.padCamera = !v.isNull();
@@ -93,7 +127,7 @@ public:
             settings_.Save();
             if (cbs_.onSettingsChanged) cbs_.onSettingsChanged();
         });
-        QObject::connect(mic_, &QComboBox::activated, mic_, [this] {
+        connect(mic_, &QComboBox::activated, this, [this] {
             if (refreshing_) return;
             const QVariant v = mic_->currentData();
             settings_.padMicrophone = !v.isNull();
@@ -102,22 +136,28 @@ public:
             if (cbs_.onSettingsChanged) cbs_.onSettingsChanged();
         });
 
-        tabs_->addTab(ScrollBody(genForm), "General");
+        generalPane_ = ScrollBody(genForm);
+        stack_->addWidget(generalPane_);
 
-        // ---- Controls Tab
-        controlsTab_ = CreateControlsTab(input, cbs_, tabs_);
-        tabs_->addTab(controlsTab_, "Controls");
+        // ---- Pane 1: Controls
+        controlsPane_ = CreateControlsTab(input, cbs_, stack_);
+        stack_->addWidget(controlsPane_);
 
-        root->addWidget(tabs_);
-        window_->resize(560, 540);
-        if (parent) window_->move(parent->frameGeometry().center() - window_->rect().center());
-        ApplyDarkTitleBar(window_);
+        connect(generalAct_, &QAction::triggered, this, [this] { SelectPane(0); });
+        connect(controlsAct_, &QAction::triggered, this, [this] { SelectPane(1); });
 
-        auto* timer = new QTimer(window_);
-        QObject::connect(timer, &QTimer::timeout, window_, [this] {
-            if (window_->isVisible() && !adapter_->view()->isVisible()) RefreshWifiStatus();
+        SelectPane(0);
+        if (parent) move(parent->frameGeometry().center() - rect().center());
+        ApplyDarkTitleBar(this);
+
+        auto* timer = new QTimer(this);
+        connect(timer, &QTimer::timeout, this, [this] {
+            if (isVisible() && !adapter_->view()->isVisible()) {
+                RefreshAdapters();
+                RefreshWifiStatus();
+            }
         });
-        timer->start(1500);
+        timer->start(2000);
     }
 
     void Refresh() {
@@ -156,13 +196,51 @@ public:
         }
         mic_->setCurrentIndex(micIdx);
 
-        RefreshControlsTab(controlsTab_);
+        RefreshControlsTab(controlsPane_);
         refreshing_ = false;
     }
 
-    QDialog* window_ = nullptr;
+protected:
+    void keyPressEvent(QKeyEvent* e) override {
+        if (e->key() == Qt::Key_Escape) {
+            close();
+            return;
+        }
+        QMainWindow::keyPressEvent(e);
+    }
+
+    void changeEvent(QEvent* e) override {
+        if (e->type() == QEvent::PaletteChange || e->type() == QEvent::ApplicationPaletteChange) {
+            UpdateToolbarIcons();
+            ApplyDarkTitleBar(this);
+        }
+        QMainWindow::changeEvent(e);
+    }
 
 private:
+    void UpdateToolbarIcons() {
+        const QColor ink = palette().color(QPalette::WindowText);
+        if (generalAct_) generalAct_->setIcon(GlyphIcon(Glyph::GamePad, ink, 22));
+        if (controlsAct_) controlsAct_->setIcon(GlyphIcon(Glyph::Controller, ink, 22));
+    }
+
+    void SelectPane(int idx) {
+        stack_->setCurrentIndex(idx);
+        setWindowTitle(idx == 0 ? "General" : "Controls");
+        const int tbH = toolbar_ ? toolbar_->sizeHint().height() : 52;
+        if (idx == 0) {
+            setFixedWidth(520);
+            setMinimumHeight(440);
+            setMaximumHeight(520);
+            resize(520, std::max(440, generalPane_->sizeHint().height() + tbH));
+        } else {
+            setFixedWidth(540);
+            setMinimumHeight(520);
+            setMaximumHeight(900);
+            resize(540, 620);
+        }
+    }
+
     void RefreshAdapters() {
         const bool wasRef = refreshing_;
         refreshing_ = true;
@@ -219,49 +297,76 @@ private:
 
     Settings& settings_;
     DialogCallbacks cbs_;
-    QTabWidget* tabs_ = nullptr;
+    QToolBar* toolbar_ = nullptr;
+    QAction *generalAct_ = nullptr, *controlsAct_ = nullptr;
+    QStackedWidget* stack_ = nullptr;
+    QWidget *generalPane_ = nullptr, *controlsPane_ = nullptr;
     QComboBox *adapter_ = nullptr, *camera_ = nullptr, *mic_ = nullptr;
     QLabel *wifiStatus_ = nullptr, *volLabel_ = nullptr;
     Switch* speakerOn_ = nullptr;
     QSlider* volSlider_ = nullptr;
-    QWidget* controlsTab_ = nullptr;
     bool refreshing_ = false;
 };
 
-SettingsDialog* g_settings = nullptr;
+SettingsWindow* g_settings = nullptr;
+QDialog* g_about = nullptr;
 
 } // namespace
 
 void ShowSettingsDialog(Settings& settings, GamePadInputConfig& input,
                         const DialogCallbacks& cbs, QWidget* parent) {
-    if (!g_settings) g_settings = new SettingsDialog(settings, input, cbs, parent);
+    if (!g_settings) g_settings = new SettingsWindow(settings, input, cbs, parent);
     g_settings->Refresh();
-    g_settings->window_->show();
-    g_settings->window_->raise();
-    g_settings->window_->activateWindow();
+    g_settings->show();
+    g_settings->raise();
+    g_settings->activateWindow();
 }
 
 void ShowAboutDialog(QWidget* parent) {
-    QMessageBox box(parent);
-    box.setWindowTitle("About Virtual Wii U GamePad");
-    box.setText("<h3>Virtual Wii U GamePad " VWUG_VERSION "</h3>");
-    box.setInformativeText(
-        "Hardware-emulated Wii U GamePad running Nintendo's official firmware on ARM926EJ-S "
-        "over a 5 GHz USB Wi-Fi adapter (RTL8822BU).\n\n"
-        "Licensed under GPL-3.0-or-later.");
-    box.exec();
+    if (!g_about) {
+        g_about = new QDialog(nullptr, Qt::Window | Qt::WindowTitleHint | Qt::WindowCloseButtonHint);
+        g_about->setObjectName("aboutWindow");
+        g_about->setWindowTitle("About Virtual Wii U GamePad");
+        auto* l = new QVBoxLayout(g_about);
+        l->setContentsMargins(28, 24, 28, 28);
+        l->setSpacing(6);
+        l->setSizeConstraint(QLayout::SetFixedSize);
+
+        auto* name = new QLabel("Virtual Wii U GamePad");
+        QFont f = ScaledFont(name->font(), 1.6);
+        f.setWeight(QFont::DemiBold);
+        name->setFont(f);
+        name->setAlignment(Qt::AlignCenter);
+        l->addWidget(name);
+
+        auto* ver = Hint(QString("Version %1").arg(VWUG_VERSION));
+        ver->setAlignment(Qt::AlignCenter);
+        l->addWidget(ver);
+
+        l->addSpacing(10);
+        auto* note = Hint("A hardware-emulated Wii U GamePad. Unaffiliated with Nintendo.");
+        note->setAlignment(Qt::AlignCenter);
+        l->addWidget(note);
+
+        g_about->setMinimumWidth(360);
+        g_about->adjustSize();
+        if (parent) g_about->move(parent->frameGeometry().center() - g_about->rect().center());
+    }
+    g_about->show();
+    ApplyDarkTitleBar(g_about);
+    g_about->raise();
+    g_about->activateWindow();
 }
 
 void RefreshOpenDialogs() {
-    if (g_settings && g_settings->window_->isVisible()) g_settings->Refresh();
+    if (g_settings && g_settings->isVisible()) g_settings->Refresh();
 }
 
 void CloseAllDialogs() {
-    if (g_settings) {
-        delete g_settings->window_;
-        delete g_settings;
-        g_settings = nullptr;
-    }
+    delete g_settings;
+    g_settings = nullptr;
+    delete g_about;
+    g_about = nullptr;
 }
 
 } // namespace app::gui

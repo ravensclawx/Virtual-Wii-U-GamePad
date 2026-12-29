@@ -44,6 +44,13 @@ MainWindow::MainWindow(std::string dataFolder, Settings settings)
     setWindowTitle("Virtual Wii U GamePad");
     setContextMenuPolicy(Qt::NoContextMenu);
 
+#ifdef Q_OS_MACOS
+    // Global application menu bar so it persists cleanly when Settings or About is focused.
+    menus_ = new QMenuBar;
+    menus_->setNativeMenuBar(true);
+#else
+    menus_ = menuBar();
+#endif
     BuildMenus();
 
     screen_ = new ScreenWidget(this);
@@ -54,8 +61,8 @@ MainWindow::MainWindow(std::string dataFolder, Settings settings)
     screen_->onMouseMotionEnd = [this] { controls_.EndMouseMotion(); };
     screen_->onAmiiboDropped = [this](const std::string& path) { ScanAmiiboPath(path); };
 
-    const int barH = menuBar()->isNativeMenuBar() ? 0 : menuBar()->sizeHint().height();
-    resize(gamepad::kScreenWidth + 20, gamepad::kScreenHeight + barH + 20);
+    const int barH = menus_->isNativeMenuBar() ? 0 : menus_->sizeHint().height();
+    resize(gamepad::kScreenWidth, gamepad::kScreenHeight + barH);
     ApplyDarkTitleBar(this);
 
     controls_.SetConfig(inputCfg_);
@@ -75,6 +82,10 @@ MainWindow::~MainWindow() {
     if (tickTimer_) tickTimer_->stop();
     qApp->removeEventFilter(this);
     CloseAllDialogs();
+#ifdef Q_OS_MACOS
+    delete menus_;
+    menus_ = nullptr;
+#endif
     HostCamera(false, &gamepad::Camera);
     audio_.UpdateMicrophone(false, &gamepad::Microphone);
     audio_.Shutdown();
@@ -83,7 +94,7 @@ MainWindow::~MainWindow() {
 }
 
 void MainWindow::BuildMenus() {
-    QMenuBar* bar = menuBar();
+    QMenuBar* bar = menus_;
     const auto ctrl = [](int k) { return QKeySequence(Qt::CTRL | k); };
     const auto ctrlShift = [](int k) { return QKeySequence(Qt::CTRL | Qt::SHIFT | k); };
 
@@ -95,7 +106,7 @@ void MainWindow::BuildMenus() {
         return cbs;
     };
 
-    // File (Settings, About, Quit auto-merge into the native App menu on macOS)
+    // File (macOS moves About, Settings…, and Quit into the application menu automatically)
     QMenu* file = bar->addMenu("&File");
     auto* openData = file->addAction("Open Data Folder");
     connect(openData, &QAction::triggered, this, [this] {
@@ -115,11 +126,16 @@ void MainWindow::BuildMenus() {
         }
     });
 
+    file->addSeparator();
+    auto* closeWin = file->addAction("Close");
+    closeWin->setShortcut(QKeySequence::Close);
+    connect(closeWin, &QAction::triggered, this, [] {
+        if (QWidget* w = QApplication::activeWindow()) w->close();
+    });
+
     auto* settingsAct = file->addAction("Settings…");
     settingsAct->setMenuRole(QAction::PreferencesRole);
     settingsAct->setShortcut(QKeySequence::Preferences);
-    settingsAct->setShortcutContext(Qt::ApplicationShortcut);
-    addAction(settingsAct);
     connect(settingsAct, &QAction::triggered, this, [this, makeCbs] {
         ShowSettingsDialog(settings_, inputCfg_, makeCbs(), this);
     });
@@ -128,27 +144,30 @@ void MainWindow::BuildMenus() {
     aboutAct->setMenuRole(QAction::AboutRole);
     connect(aboutAct, &QAction::triggered, this, [this] { ShowAboutDialog(this); });
 
-    file->addSeparator();
-    auto* quitAct = file->addAction("Quit");
+    auto* quitAct = file->addAction("Quit Virtual Wii U GamePad");
     quitAct->setMenuRole(QAction::QuitRole);
     quitAct->setShortcut(QKeySequence::Quit);
     connect(quitAct, &QAction::triggered, this, [this] { close(); });
 
-#ifndef __APPLE__
+    // View (on macOS, AppKit automatically appends native Enter Full Screen with zero duplicate)
     QMenu* view = bar->addMenu("&View");
+    auto* actualSize = view->addAction("Actual Size");
+    actualSize->setShortcut(ctrl(Qt::Key_0));
+    connect(actualSize, &QAction::triggered, this, [this] {
+        if (isFullScreen()) SetFullScreen(false);
+        const int barH = menus_->isNativeMenuBar() ? 0 : menus_->sizeHint().height();
+        resize(gamepad::kScreenWidth, gamepad::kScreenHeight + barH);
+    });
+#ifndef Q_OS_MACOS
     fullScreenAct_ = view->addAction("Enter Full Screen");
     fullScreenAct_->setShortcuts({QKeySequence(Qt::Key_F11), QKeySequence(Qt::ALT | Qt::Key_Return)});
-    fullScreenAct_->setShortcutContext(Qt::ApplicationShortcut);
-    addAction(fullScreenAct_);
     connect(fullScreenAct_, &QAction::triggered, this, [this] { SetFullScreen(!isFullScreen()); });
 #endif
 
-    // GamePad (only real physical buttons + NFC)
+    // GamePad (only real physical buttons + amiibo)
     QMenu* pad = bar->addMenu("&GamePad");
     auto* pwr = pad->addAction("Press Power");
     pwr->setShortcut(ctrl(Qt::Key_P));
-    pwr->setShortcutContext(Qt::ApplicationShortcut);
-    addAction(pwr);
     connect(pwr, &QAction::triggered, this, [this] {
         const bool running = (gamepad::GetStatus().power == gamepad::PowerState::Running);
         padPowerUntil_ = HostSeconds() + (running ? 1.6 : 0.25);
@@ -156,21 +175,15 @@ void MainWindow::BuildMenus() {
 
     auto* sync = pad->addAction("Press Sync");
     sync->setShortcut(ctrl(Qt::Key_Y));
-    sync->setShortcutContext(Qt::ApplicationShortcut);
-    addAction(sync);
     connect(sync, &QAction::triggered, this, [] { gamepad::PressSync(); });
 
     auto* tv = pad->addAction("Press TV");
     tv->setShortcut(ctrl(Qt::Key_T));
-    tv->setShortcutContext(Qt::ApplicationShortcut);
-    addAction(tv);
     connect(tv, &QAction::triggered, this, [] { gamepad::PressTv(); });
 
     pad->addSeparator();
     auto* scanAmiibo = pad->addAction("Scan amiibo…");
     scanAmiibo->setShortcut(ctrl(Qt::Key_B));
-    scanAmiibo->setShortcutContext(Qt::ApplicationShortcut);
-    addAction(scanAmiibo);
     connect(scanAmiibo, &QAction::triggered, this, [this] {
         const QString start = Str(prefs::Get("LastFolder.Amiibo").value_or(QDir::homePath().toStdString()));
         const QString path = QFileDialog::getOpenFileName(this, "Choose an amiibo dump (.bin)", start, "amiibo dumps (*.bin);;All files (*)");
@@ -181,12 +194,25 @@ void MainWindow::BuildMenus() {
     });
     removeAmiiboAct_ = pad->addAction("Remove amiibo");
     removeAmiiboAct_->setShortcut(ctrlShift(Qt::Key_B));
-    removeAmiiboAct_->setShortcutContext(Qt::ApplicationShortcut);
     removeAmiiboAct_->setEnabled(false);
-    addAction(removeAmiiboAct_);
     connect(removeAmiiboAct_, &QAction::triggered, this, [this] {
         gamepad::Tag(nullptr);
         if (removeAmiiboAct_) removeAmiiboAct_->setEnabled(false);
+    });
+
+    // Window (standard macOS HIG)
+    QMenu* winMenu = bar->addMenu("&Window");
+    auto* minimizeAct = winMenu->addAction("Minimize");
+    minimizeAct->setShortcut(ctrl(Qt::Key_M));
+    connect(minimizeAct, &QAction::triggered, this, [] {
+        if (QWidget* w = QApplication::activeWindow()) w->showMinimized();
+    });
+    auto* zoomAct = winMenu->addAction("Zoom");
+    connect(zoomAct, &QAction::triggered, this, [] {
+        if (QWidget* w = QApplication::activeWindow()) {
+            if (w->isMaximized()) w->showNormal();
+            else w->showMaximized();
+        }
     });
 }
 
@@ -232,12 +258,12 @@ void MainWindow::SetFullScreen(bool on) {
     if (on == isFullScreen()) return;
     if (on) {
         wasMaximized_ = isMaximized();
-        if (!menuBar()->isNativeMenuBar()) menuBar()->hide();
+        if (!menus_->isNativeMenuBar()) menus_->hide();
         screen_->SetFullScreenMode(true);
         showFullScreen();
     } else {
         screen_->SetFullScreenMode(false);
-        if (!menuBar()->isNativeMenuBar()) menuBar()->show();
+        if (!menus_->isNativeMenuBar()) menus_->show();
         if (wasMaximized_) showMaximized();
         else showNormal();
     }
@@ -293,7 +319,7 @@ void MainWindow::changeEvent(QEvent* e) {
         ApplyDarkTitleBar(this);
     } else if (e->type() == QEvent::WindowStateChange) {
         const bool fs = isFullScreen();
-        if (!menuBar()->isNativeMenuBar()) menuBar()->setVisible(!fs);
+        if (!menus_->isNativeMenuBar()) menus_->setVisible(!fs);
         screen_->SetFullScreenMode(fs);
         if (fullScreenAct_) fullScreenAct_->setText(fs ? "Exit Full Screen" : "Enter Full Screen");
     }

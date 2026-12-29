@@ -3,7 +3,6 @@
 #include "app/gui/design.h"
 #include "app/gui/keys.h"
 #include <QComboBox>
-#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QKeyEvent>
@@ -27,24 +26,22 @@ public:
         auto* root = new QVBoxLayout(this);
         root->setContentsMargins(0, 0, 0, 0);
 
-        auto* content = new QWidget;
-        auto* vl = new QVBoxLayout(content);
-        vl->setContentsMargins(16, 12, 16, 16);
-        vl->setSpacing(12);
+        auto* form = new Form(500);
 
-        auto* top = new Form(500);
-        top->Section("Controller");
+        form->Section("Controller");
         device_ = new QComboBox;
-        device_->setFixedWidth(260);
+        device_->setFixedWidth(240);
+        device_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         connect(device_, &QComboBox::activated, this, [this] {
             if (refreshing_) return;
             cfg_.device = device_->currentData().toString().toStdString();
             SaveAndNotify();
         });
-        top->Row("Game Controller", device_);
+        form->Row("Device", device_);
 
         profile_ = new QComboBox;
-        profile_->setFixedWidth(150);
+        profile_->setFixedWidth(136);
+        profile_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         auto* saveProf = new QPushButton("Save…");
         auto* delProf = new QPushButton("Delete");
         connect(profile_, &QComboBox::activated, this, [this] {
@@ -69,19 +66,8 @@ public:
                 RefreshProfiles();
             }
         });
-        top->Row("Profile", {profile_, saveProf, delProf});
-        top->Footer("Controllers with 6-axis IMU (Switch Pro, DualSense, DualShock 4) automatically provide GamePad motion.");
-        vl->addWidget(top);
-
-        auto* gridGroup = new Group;
-        auto* grid = new QGridLayout(gridGroup);
-        grid->setContentsMargins(14, 10, 14, 10);
-        grid->setHorizontalSpacing(10);
-        grid->setVerticalSpacing(4);
-
-        grid->addWidget(new QLabel("<b>Control</b>"), 0, 0);
-        grid->addWidget(new QLabel("<b>Keyboard</b>"), 0, 1);
-        grid->addWidget(new QLabel("<b>Controller</b>"), 0, 2);
+        form->Row("Profile", {profile_, saveProf, delProf});
+        form->Footer("Controllers with 6-axis IMU (Switch Pro, DualSense, DualShock 4) automatically provide GamePad motion.");
 
         static const struct { const char* section; int from; int to; } kGroups[] = {
             {"Buttons", pad_ctrl::A, pad_ctrl::Home},
@@ -91,40 +77,31 @@ public:
             {"Hardware", pad_ctrl::Power, pad_ctrl::VolUp},
         };
 
-        int row = 1;
         for (const auto& g : kGroups) {
-            grid->addWidget(Hint(g.section), row++, 0, 1, 3);
+            form->Section(g.section);
             for (int i = g.from; i <= g.to; i++) {
-                auto* lbl = new QLabel(ControlLabel(i));
                 auto* kb = new QPushButton;
-                kb->setFixedWidth(120);
+                kb->setFixedWidth(112);
                 auto* pb = new QPushButton;
-                pb->setFixedWidth(150);
+                pb->setFixedWidth(120);
                 connect(kb, &QPushButton::clicked, this, [this, i] { BeginCapture(i, false); });
                 connect(pb, &QPushButton::clicked, this, [this, i] { BeginCapture(i, true); });
-                grid->addWidget(lbl, row, 0);
-                grid->addWidget(kb, row, 1);
-                grid->addWidget(pb, row, 2);
+                form->Row(ControlLabel(i), {kb, pb});
                 keyBtns_[size_t(i)] = kb;
                 padBtns_[size_t(i)] = pb;
-                row++;
             }
         }
-        vl->addWidget(gridGroup);
+        form->Footer("Left button: Keyboard · Right button: Controller. Press Esc to cancel or Delete to clear.");
 
-        auto* foot = new QHBoxLayout;
-        auto* hint = Hint("Click a binding to change it. Press Esc to cancel or Delete to clear.");
         auto* resetBtn = new QPushButton("Reset Defaults");
         connect(resetBtn, &QPushButton::clicked, this, [this] {
             cfg_ = GamePadInputConfig::Defaults();
             SaveAndNotify();
             Refresh();
         });
-        foot->addWidget(hint, 1);
-        foot->addWidget(resetBtn);
-        vl->addLayout(foot);
+        form->Buttons({resetBtn});
 
-        root->addWidget(ScrollBody(content));
+        root->addWidget(ScrollBody(form));
 
         pollTimer_ = new QTimer(this);
         connect(pollTimer_, &QTimer::timeout, this, [this] { PollCapture(); });
@@ -159,7 +136,7 @@ protected:
             CancelCapture();
             return;
         }
-        if (e->key() == Qt::Key_Delete || (capturePad_ && e->key() == Qt::Key_Backspace)) {
+        if (e->key() == Qt::Key_Delete || e->key() == Qt::Key_Backspace) {
             if (capturePad_) cfg_.pad[size_t(capturing_)] = PadBind{};
             else cfg_.keys[size_t(capturing_)] = 0;
             SaveAndNotify();
@@ -179,7 +156,7 @@ protected:
 private:
     void RefreshProfiles() {
         profile_->clear();
-        profile_->addItem("Saved Profiles…", QString());
+        profile_->addItem("Saved…", QString());
         for (const auto& n : ListInputProfiles()) profile_->addItem(Str(n), Str(n));
     }
 
@@ -188,12 +165,12 @@ private:
         capturing_ = idx;
         capturePad_ = isPad;
         if (isPad) {
-            padBtns_[size_t(idx)]->setText("Press button…");
+            padBtns_[size_t(idx)]->setText("Press…");
             PadBind dummy; std::string dev;
             CaptureHostPad(dummy, dev);
             pollTimer_->start(30);
         } else {
-            keyBtns_[size_t(idx)]->setText("Press key…");
+            keyBtns_[size_t(idx)]->setText("Press…");
         }
         setFocus();
     }

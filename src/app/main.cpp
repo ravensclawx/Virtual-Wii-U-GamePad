@@ -269,6 +269,7 @@ int main(int argc, char** argv) {
 
     QApplication qtApp(argc, argv);
     qtApp.setApplicationName("Virtual Wii U GamePad");
+    qtApp.setApplicationDisplayName("Virtual Wii U GamePad");
     qtApp.setApplicationVersion(VWUG_VERSION);
 
     std::error_code ec;
@@ -290,5 +291,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     win.show();
+    win.raise();
+    win.activateWindow();
     return qtApp.exec();
 }

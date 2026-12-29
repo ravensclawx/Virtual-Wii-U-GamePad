@@ -45,13 +45,12 @@ void ScreenWidget::SetFullScreenMode(bool fs) {
 }
 
 QRectF ScreenWidget::ScreenRect() const {
-    const double margin = fullScreen_ ? 0.0 : 10.0;
-    const double aw = std::max(1.0, double(width()) - 2.0 * margin);
-    const double ah = std::max(1.0, double(height()) - 2.0 * margin);
+    const double aw = std::max(1.0, double(width()));
+    const double ah = std::max(1.0, double(height()));
     const double k = std::min(aw / double(gamepad::kScreenWidth), ah / double(gamepad::kScreenHeight));
     const double sw = double(gamepad::kScreenWidth) * k;
     const double sh = double(gamepad::kScreenHeight) * k;
-    return QRectF(margin + (aw - sw) * 0.5, margin + (ah - sh) * 0.5, sw, sh);
+    return QRectF((aw - sw) * 0.5, (ah - sh) * 0.5, sw, sh);
 }
 
 bool ScreenWidget::MapToScreen(const QPointF& pos, int& outX, int& outY) const {
@@ -66,13 +65,10 @@ bool ScreenWidget::MapToScreen(const QPointF& pos, int& outX, int& outY) const {
 
 void ScreenWidget::paintEvent(QPaintEvent*) {
     QPainter p(this);
-    p.fillRect(rect(), StageColour());
-    const QRectF dst = ScreenRect();
+    p.fillRect(rect(), Qt::black);
     if (powered_) {
         p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-        p.drawImage(dst, image_);
-    } else {
-        p.fillRect(dst, Qt::black);
+        p.drawImage(ScreenRect(), image_);
     }
 }
 

@@ -12,6 +12,7 @@
 #include <vector>
 
 class QAction;
+class QMenuBar;
 class QTimer;
 
 namespace app::gui {
@@ -43,6 +44,7 @@ private:
     Controls controls_;
     Audio audio_;
 
+    QMenuBar* menus_ = nullptr;
     ScreenWidget* screen_ = nullptr;
     QTimer* tickTimer_ = nullptr;
     QAction *fullScreenAct_ = nullptr, *removeAmiiboAct_ = nullptr;
