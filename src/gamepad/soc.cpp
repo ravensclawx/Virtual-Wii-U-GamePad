@@ -7,7 +7,7 @@
 #include "gamepad/lcd.h"
 #include "gamepad/nfc.h"
 #include "soc/sound_in.h"
-#include "console/drh/video.h"
+#include "gamepad/camera_encoder.h"
 #include "gamepad/sound.h"
 #include "gamepad/uart.h"
 #include "gamepad/video_decoder.h"
@@ -274,12 +274,12 @@ struct Soc::Impl final : Services, cpu::Arm926Bus, soc::SpiDevice, soc::Memory {
     // ------------------------------------------------------------ the camera
     // The video input (0xF0009000, line 20) and the H.264 encoder (0xF0008440, line 17; tables 0xF0008800;
     // engine 0xF0008C00, shared with the decoder) are the block the DRH has, driven by the same driver
-    // (drvvcapt, 0x13778-0x17376): console/drh/video.h. Here the input is the camera sensor: 640 x 480.
+    // (drvvcapt, 0x13778-0x17376): gamepad/camera_encoder.h. Here the input is the camera sensor: 640 x 480.
     // ASSUMPTIONS: the input's frame event comes with each picture of the sensor, so only while the sensor is
     // awake (its register 0x0E bit 3 clear: the firmware writes E0 to wake it, E8 for sleep); the sensor's
     // rate is 60 a second over (register 0x11 + 1) (the firmware writes 01 and 03 for its two rates).
     // STAND-IN: the sensor gives the picture it is handed from outside (the host's camera), or black.
-    console::DrhVideo camera{ 640, 480, "gamepad" };
+    CameraEncoder camera{ 640, 480, "gamepad" };
     std::vector<uint8_t> cameraPicture;       // 640 x 480 R G B x, when one has been given
     uint64_t cameraNext = 0;
     bool SensorAwake() const { return cameraWoken; }

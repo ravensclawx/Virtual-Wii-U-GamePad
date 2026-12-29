@@ -213,7 +213,7 @@ struct Wifi::Impl final : Station::Chip, soc::SdioCard {
             memcpy(b + 1, wake_from, 6);
             b[7] = has_wake_key ? 1 : 0;
             memcpy(b + 8, wake_key, 16);
-            b[24] = last_channel;
+            b[24] = req_channel ? req_channel : last_channel;
             fwrite(b, 1, sizeof b, f);
             fclose(f);
         }
@@ -301,6 +301,13 @@ struct Wifi::Impl final : Station::Chip, soc::SdioCard {
             switch (cmd) {
             case 0: { uint32_t m = 0x14e46c77; memcpy(od, &m, 4); break; }      /* WLC_GET_MAGIC */
             case 1: { uint32_t v = 1; memcpy(od, &v, 4); break; }               /* WLC_GET_VERSION */
+            case 29: {                                                          /* WLC_GET_CHANNEL: channel_info_t */
+                const uint32_t ch = linked ? last_channel : (req_channel ? req_channel : last_channel);
+                if (dlen >= 4) memcpy(od, &ch, 4);
+                else if (dlen >= 1) od[0] = uint8_t(ch);
+                if (dlen >= 8) memcpy(od + 4, &ch, 4);
+                break;
+            }
             case 51: { int st = ScanResults(od, dlen); if (st) { memcpy(out + 12, &st, 4); ChipSend(0, out, 16 + dlen); return; } break; }
             case 217: {                                       /* WLC_GET_VALID_CHANNELS: {count, channels} */
                 uint32_t n = sizeof ch5; if (dlen < 4 + 4 * n) break;
@@ -357,7 +364,10 @@ struct Wifi::Impl final : Station::Chip, soc::SdioCard {
         }
         if (set && cmd == 30 && avail >= 4) { // WLC_SET_CHANNEL
             uint32_t ch = 0; memcpy(&ch, data, 4);
-            if (ch >= 36 && ch <= 177) req_channel = uint8_t(ch);
+            if (ch >= 36 && ch <= 177) {
+                req_channel = uint8_t(ch);
+                WLOG2("[wifi] WLC_SET_CHANNEL ch=%u\n", req_channel);
+            }
         }
         if (set && !strcmp(name, "wsec_key")) {
             const int at = (int)strlen(name) + 1;
@@ -651,7 +661,7 @@ bool Wifi::WakeFilter(uint8_t own[6], uint8_t from[6], uint8_t* wakeKey16, uint8
         if (impl_->has_wake_key) memcpy(wakeKey16, impl_->wake_key, 16);
         else memset(wakeKey16, 0, 16);
     }
-    if (lastCh) *lastCh = impl_->last_channel;
+    if (lastCh) *lastCh = impl_->req_channel ? impl_->req_channel : impl_->last_channel;
     return impl_->wake_filter;
 }
 void Wifi::SetWakeMemory(const std::string& path) {

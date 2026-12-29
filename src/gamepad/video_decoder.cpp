@@ -246,7 +246,7 @@ struct VideoDecoder::Impl {
         vr[off / 4] = val;
     }
     std::function<void(uint32_t, uint32_t)> engineSeen;
-    // (bit 0 of the control, the encoder's start, reads back 0: console/drh/video.h)
+    // (bit 0 of the control, the encoder's start, reads back 0: gamepad/camera_encoder.h)
     uint32_t EngineRead(uint32_t off, int size) { return off < 4 ? er[0] & ~1u : er[off / 4]; }
     void EngineWrite(uint32_t off, uint32_t val, int size) {
         if (trace > 1) fprintf(stderr, "[vdec] eng w +%02x <- %08x\n", off, val);

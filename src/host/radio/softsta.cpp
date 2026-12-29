@@ -1,6 +1,6 @@
 #include "host/radio/softsta.h"
 #include "host/platform.h"
-#include "host/radio/softap.h"
+#include "host/radio/wifi_crypto.h"
 #include <openssl/rand.h>
 #include <algorithm>
 #include <array>
@@ -768,6 +768,9 @@ int SoftSta::Join(const uint8_t ownMac[6], const std::string& ssid, const std::s
         }
         if (state_ != State::Associating) {
             state_ = State::Idle;
+            scanResults_.erase(std::remove_if(scanResults_.begin(), scanResults_.end(),
+                                              [&](const ScannedNetwork& n) { return n.ssid == ssid; }),
+                               scanResults_.end());
             std::printf("[SoftSTA] Authentication failed for \"%s\"\n", ssid.c_str());
             return 2;
         }
@@ -781,6 +784,9 @@ int SoftSta::Join(const uint8_t ownMac[6], const std::string& ssid, const std::s
         }
         if (state_ != State::Authorized && state_ != State::WaitM1 && state_ != State::WaitM3) {
             state_ = State::Idle;
+            scanResults_.erase(std::remove_if(scanResults_.begin(), scanResults_.end(),
+                                              [&](const ScannedNetwork& n) { return n.ssid == ssid; }),
+                               scanResults_.end());
             std::printf("[SoftSTA] Association failed for \"%s\"\n", ssid.c_str());
             return 2;
         }
@@ -942,7 +948,8 @@ void SoftSta::HandleRxFrame(const uint8_t* frame, size_t len, const RadioRxMeta&
     if (wakeListen_.load(std::memory_order_acquire) && !std::memcmp(frame + 10, wakeFrom_, 6)) {
         const bool isData = ((fc >> 2) & 3u) == 2u;
         const bool isProt = ((fc >> 14) & 1u) != 0;
-        if (isData && isProt && !std::memcmp(frame + 4, wakeOwn_, 6)) {
+        const bool forUs  = !std::memcmp(frame + 4, wakeOwn_, 6);
+        if (isData && isProt && forUs) {
             const size_t hdrLen = (fc & 0x0080u) ? 26 : 24;
             uint64_t pn = 0;
             std::vector<uint8_t> plain;
@@ -950,6 +957,18 @@ void SoftSta::HandleRxFrame(const uint8_t* frame, size_t len, const RadioRxMeta&
                 wakeListen_.store(false, std::memory_order_release);
                 wakeHeard_.store(true, std::memory_order_release);
                 std::printf("[SoftSTA] Received wake packet from real Wii U!\n");
+            } else {
+                static std::atomic<int> wakeFailLogs{0};
+                if (wakeFailLogs.fetch_add(1) < 8) {
+                    std::printf("[SoftSTA] Wake RX from Wii U failed CCMP decrypt (fc=0x%04x len=%zu)\n", fc, len);
+                }
+            }
+        } else {
+            static std::atomic<int> wakeOtherLogs{0};
+            if (wakeOtherLogs.fetch_add(1) < 12) {
+                std::printf("[SoftSTA] WakeListen RX from Wii U: fc=0x%04x len=%zu a1=%02x:%02x:%02x:%02x:%02x:%02x (want %02x:%02x:%02x:%02x:%02x:%02x)\n",
+                            fc, len, frame[4], frame[5], frame[6], frame[7], frame[8], frame[9],
+                            wakeOwn_[0], wakeOwn_[1], wakeOwn_[2], wakeOwn_[3], wakeOwn_[4], wakeOwn_[5]);
             }
         }
     }
@@ -1233,8 +1252,13 @@ bool SoftSta::SendWakePacket(const uint8_t* eth, size_t len, const uint8_t key[1
     std::vector<uint8_t> first;
     if (!BuildWakeFrame(da.data(), sa.data(), k.data(), plain, 0, first)) return false;
     const bool ok = radio->TxFrame(first.data(), first.size(), RadioTxQueue::Vo, true, false);
-    std::printf("[SoftSTA] Sending wake burst on ch=%u to %02x:%02x:%02x:%02x:%02x:%02x\n",
-                tuneCh, da[0], da[1], da[2], da[3], da[4], da[5]);
+    std::printf("[SoftSTA] Sending wake burst on ch=%u to %02x:%02x:%02x:%02x:%02x:%02x (pat=%02x:%02x:%02x:%02x:%02x:%02x type=0x%02x, %zu B -> %zu on air)%s\n",
+                tuneCh, da[0], da[1], da[2], da[3], da[4], da[5],
+                plain.size() >= 7 ? plain[1] : 0, plain.size() >= 7 ? plain[2] : 0,
+                plain.size() >= 7 ? plain[3] : 0, plain.size() >= 7 ? plain[4] : 0,
+                plain.size() >= 7 ? plain[5] : 0, plain.size() >= 7 ? plain[6] : 0,
+                plain.size() >= 8 ? plain[7] : 0,
+                len, first.size(), ok ? "" : ": FAILED");
 
     wakeTxStop_.store(false, std::memory_order_release);
     wakeTxThread_ = std::thread([this, radio, da, sa, k, plain = std::move(plain)] {

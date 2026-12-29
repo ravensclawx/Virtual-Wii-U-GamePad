@@ -29,6 +29,7 @@ void PrintHelp(const char* prog) {
         "  --adapter <hex-loc>   Select USB Wi-Fi adapter by locationId (0 = auto)\n"
         "  --list-adapters       List detected 5 GHz USB Wi-Fi adapters and exit\n"
         "  --scan [ssid]         Scan 5 GHz channels with the USB Wi-Fi adapter and exit\n"
+        "  --wake-test [ch]      Send a WoWL wake burst from saved wake memory and scan for the Wii U\n"
         "  --udp <host:port>     Connect to a Virtual Wii U over UDP instead of USB Wi-Fi\n"
         "  --headless [sec]      Run without GUI for [sec] seconds (default: until Ctrl+C)\n"
         "  --debug <switches>    Enable debug switches (comma-separated, e.g. pad.print,pad.wifi)\n"
@@ -42,6 +43,8 @@ int main(int argc, char** argv) {
     std::string dataDir;
     bool listAdapters = false;
     bool doScan = false;
+    bool doWakeTest = false;
+    uint8_t wakeTestCh = 0;
     std::string scanTarget;
     bool headless = false;
     int headlessSec = 0;
@@ -60,6 +63,9 @@ int main(int argc, char** argv) {
         } else if (arg == "--scan") {
             doScan = true;
             if (i + 1 < argc && argv[i + 1][0] != '-') scanTarget = argv[++i];
+        } else if (arg == "--wake-test") {
+            doWakeTest = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') wakeTestCh = uint8_t(std::atoi(argv[++i]));
         } else if (arg == "--data" && i + 1 < argc) {
             dataDir = argv[++i];
         } else if (arg == "--adapter" && i + 1 < argc) {
@@ -131,6 +137,48 @@ int main(int argc, char** argv) {
     }
 
     const std::filesystem::path padDir = std::filesystem::path(dataDir) / "system" / "gamepad";
+
+    if (doWakeTest) {
+        const std::string memPath = (padDir / "gamepad_wifi_memory.bin").string();
+        FILE* f = std::fopen(memPath.c_str(), "rb");
+        uint8_t b[25] = {};
+        if (!f || std::fread(b, 1, sizeof b, f) < 25 || !b[7]) {
+            if (f) std::fclose(f);
+            std::fprintf(stderr, "No saved wake key in %s\n", memPath.c_str());
+            return 1;
+        }
+        std::fclose(f);
+        const uint8_t own[6] = { 0x00, 0x19, 0xFD, 0x12, 0x34, 0x56 };
+        const uint8_t* consoleMac = b + 1;
+        const uint8_t* wakeKey = b + 8;
+        const uint8_t ch = wakeTestCh ? wakeTestCh : (b[24] >= 36 ? b[24] : 36);
+        std::string rerr;
+        if (!host::radio::UsbStaBridge::Instance().Start(settings.usbWifiLocation, rerr)) {
+            std::fprintf(stderr, "Failed to open adapter: %s\n", rerr.c_str());
+            return 1;
+        }
+        // Build the exact 39-byte 802.3 Ethernet wake frame produced by LVC_ 0x01c85e (len=25, pattern=consoleMac at offset 15)
+        uint8_t eth[39] = {};
+        std::memcpy(eth + 0, consoleMac, 6);
+        std::memcpy(eth + 6, own, 6);
+        eth[12] = 0x00; eth[13] = 0x19;
+        std::memcpy(eth + 15, consoleMac, 6);
+        std::printf("[WAKE-TEST] Sending LVC-format wake burst on ch=%u to %02x:%02x:%02x:%02x:%02x:%02x\n",
+                    ch, consoleMac[0], consoleMac[1], consoleMac[2], consoleMac[3], consoleMac[4], consoleMac[5]);
+        host::radio::UsbStaBridge::Instance().SendWakePacket(eth, sizeof eth, wakeKey, ch);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1700));
+        // Scan ch 36 & ch for 4 seconds to see if the Wii U AP wakes up
+        char ssid[32];
+        std::snprintf(ssid, sizeof ssid, "WiiU%02x%02x%02x%02x%02x%02x",
+                      consoleMac[0], consoleMac[1], consoleMac[2], consoleMac[3], consoleMac[4], consoleMac[5]);
+        auto nets = host::radio::UsbStaBridge::Instance().Scan(own, {36, ch}, ssid);
+        std::printf("[WAKE-TEST] Post-wake scan found %zu Wii U network(s)\n", nets.size());
+        for (const auto& n : nets) {
+            std::printf("  SSID=\"%s\" ch=%u rssi=%d\n", n.ssid.c_str(), n.channel, int(n.rssi));
+        }
+        host::radio::UsbStaBridge::Instance().Stop();
+        return 0;
+    }
 
     if (headless) {
         std::signal(SIGINT, OnSignal);

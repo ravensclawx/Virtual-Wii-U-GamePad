@@ -2,7 +2,7 @@
 // Verifies scanning, Open/WPS association & EAPOL, Nintendo WPA2-PSK 4-way handshake (rotated PTK + A4:C0:E1),
 // bidirectional AES-128-CCMP data, A-MPDU out-of-order sliding replay window, ADDBA, TSF beacon sync, and WoWL.
 #include "host/radio/radio_device.h"
-#include "host/radio/softap.h"
+#include "support/softap.h"
 #include "host/radio/softsta.h"
 #include <atomic>
 #include <chrono>

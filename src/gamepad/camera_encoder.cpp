@@ -1,7 +1,7 @@
 // The GamePad host chip's video input and encoder. See video.h for what is known and from where.
 #include "debug/switches.h"
 #include "host/platform.h"
-#include "console/drh/video.h"
+#include "gamepad/camera_encoder.h"
 #include "host/video/h264_encoder.h"
 #include <algorithm>
 #include <chrono>
@@ -13,7 +13,7 @@
 #include <pthread.h>
 #include <thread>
 
-namespace console {
+namespace gamepad {
 
 namespace {
 constexpr uint32_t kVin = 0xF0009000u, kVenc = 0xF0008440u, kEng = 0xF0008C00u;
@@ -60,8 +60,8 @@ struct Dump {
 Dump* g_dump = nullptr;
 }
 
-struct DrhVideo::AsyncEncoder {
-    DrhVideo& owner;
+struct CameraEncoder::AsyncEncoder {
+    CameraEncoder& owner;
     std::mutex mu;
     std::condition_variable cv;
     std::thread th;
@@ -69,9 +69,9 @@ struct DrhVideo::AsyncEncoder {
     int kbps = 16000;
     std::vector<uint8_t> pic, slice;
 
-    explicit AsyncEncoder(DrhVideo& o) : owner(o) {
+    explicit AsyncEncoder(CameraEncoder& o) : owner(o) {
         th = std::thread([this] {
-            host::SetThreadName(owner.w == kW ? "DRH-Enc" : "Cam-Enc");
+            host::SetThreadName("Cam-Enc");
             host::SetThreadInteractive();
             std::unique_lock<std::mutex> lk(mu);
             for (;;) {
@@ -113,20 +113,20 @@ struct DrhVideo::AsyncEncoder {
     }
 };
 
-DrhVideo::DrhVideo(int width, int height, const char* name) : w(width), h(height), tag(name) {
+CameraEncoder::CameraEncoder(int width, int height, const char* name) : w(width), h(height), tag(name) {
     const bool drh = width == kW;
     trace = debug::Value(drh ? "drh.video" : "pad.camera") != nullptr;
     if (const char* path = drh ? debug::Value("drh.video.dump") : nullptr) if (!g_dump) { if (FILE* f = std::fopen(path, "wb")) { g_dump = new Dump; g_dump->f = f; } }
 }
-DrhVideo::~DrhVideo() { delete async; delete enc; }
+CameraEncoder::~CameraEncoder() { delete async; delete enc; }
 
-void DrhVideo::WaitAsync() {
+void CameraEncoder::WaitAsync() {
     if (!async) return;
     std::unique_lock<std::mutex> lk(async->mu);
     async->cv.wait(lk, [&] { return !async->busy; });
 }
 
-void DrhVideo::Reset() {
+void CameraEncoder::Reset() {
     WaitAsync();
     if (async) { std::lock_guard<std::mutex> lk(async->mu); async->hasResult = false; }
     std::memset(regs, 0, sizeof regs);
@@ -136,7 +136,7 @@ void DrhVideo::Reset() {
     delete enc; enc = nullptr;
 }
 
-void DrhVideo::KickAsync(bool key) {
+void CameraEncoder::KickAsync(bool key) {
     if (!clock || !host::H264Encoder::Available()) return;
     if (!async) async = new AsyncEncoder(*this);
     WaitAsync();
@@ -153,7 +153,7 @@ void DrhVideo::KickAsync(bool key) {
     async->cv.notify_one();
 }
 
-uint32_t DrhVideo::Read(uint32_t a) {
+uint32_t CameraEncoder::Read(uint32_t a) {
     switch (a) {
     case kVin + 0x00: return (R(a) & ~2u) | (inFlight ? 2u : 0u);
     case kVin + 0x28: return (R(a) & 0xFF000000u) | (vinMask << 8) | vinStatus;
@@ -166,7 +166,7 @@ uint32_t DrhVideo::Read(uint32_t a) {
     }
 }
 
-void DrhVideo::Write(uint32_t a, uint32_t v) {
+void CameraEncoder::Write(uint32_t a, uint32_t v) {
     switch (a) {
     case kVin + 0x28: vinStatus &= ~((v >> 16) & 0xFFu); vinMask = (v >> 8) & 0xFFu; edge = true; break;
     case kVenc + 0x28:
@@ -217,7 +217,7 @@ void DrhVideo::Write(uint32_t a, uint32_t v) {
 // chunks for 30 MB rows) and tags every packet with extheader 0x85 <rows>. The real GamePad's VDEC firmware
 // (drc_lvc 0x18110) accumulates that 0x85 row count per chunkEnd into VDEC+0x38 while the camera shares the
 // codec engine, so reporting all expected chunks per frame ensures all 30 MB rows are decoded.
-bool DrhVideo::PutChunks(const std::vector<uint8_t>& data, uint32_t numChunks, std::vector<uint32_t>& outReports) {
+bool CameraEncoder::PutChunks(const std::vector<uint8_t>& data, uint32_t numChunks, std::vector<uint32_t>& outReports) {
     outReports.clear();
     const uint32_t wrap = R(kVenc + 0x2C) & 0x00FFFFFFu, end = R(kVenc + 0x30) & 0x00FFFFFFu;
     if (!mem || end <= wrap || wp >= end || wp + kGap < wrap || data.empty()) return false;
@@ -264,7 +264,7 @@ bool DrhVideo::PutChunks(const std::vector<uint8_t>& data, uint32_t numChunks, s
 
 // A refresh of the console's GamePad output begins. If the capture runs, the picture that now comes in is the
 // encoder's next frame: it says so at once (status bit 0) and reports the data when the picture is in.
-void DrhVideo::Frame(const uint8_t* rgbx, int stride) {
+void CameraEncoder::Frame(const uint8_t* rgbx, int stride) {
     frames++;
     if (due != ~0ull) Publish(true);                          // (the last one, if the chip's clock did not get there)
     vinStatus |= 1u;                                          // the input's frame event
@@ -291,7 +291,7 @@ void DrhVideo::Frame(const uint8_t* rgbx, int stride) {
     }
 }
 
-void DrhVideo::Publish(bool forceNow) {
+void CameraEncoder::Publish(bool forceNow) {
     if (!have || !encOn) { due = publishAt = ~0ull; return; }
     // Stage 1 (T + 5 ms): start asynchronous encoding once firmware has finalized kEng+0x00 bit 7.
     if (!forceNow && !asyncKicked && clock && host::H264Encoder::Available()) {
@@ -345,7 +345,7 @@ void DrhVideo::Publish(bool forceNow) {
     if (trace && (key || encoded % 600 == 0 || encoded < 8)) std::printf("[%s] video: frame %llu, %zu bytes%s, %zu chunks, ring at %06x\n", tag, (unsigned long long)encoded, slice.size(), key ? ", key" : "", reps.size(), wp);
 }
 
-int DrhVideo::BitrateKbps() const {
+int CameraEncoder::BitrateKbps() const {
     // The firmware gives the encoder a bit budget per macroblock (+0x808 of the tables: 0xF0008808); the picture
     // is 54 x 30 macroblocks at 59.94 a second.
     const uint32_t perMb = R(0xF0008808u) & 0xFFFu;
@@ -355,7 +355,7 @@ int DrhVideo::BitrateKbps() const {
 }
 
 // The compression is the host's work (host/video/h264_encoder.h); what the chip's registers say about it is here.
-bool DrhVideo::Encode(const uint8_t* rgbx, int stride, bool key) {
+bool CameraEncoder::Encode(const uint8_t* rgbx, int stride, bool key) {
     if (!host::H264Encoder::Available()) {
         static bool said = false;
         if (!said) { said = true; std::printf("[%s] video: built without the encoder (run tools/build_x264_drh.sh, then configure again): no picture goes out\n", tag); }
@@ -366,4 +366,4 @@ bool DrhVideo::Encode(const uint8_t* rgbx, int stride, bool key) {
     return enc->Encode(rgbx, stride, kbps, key, slice);
 }
 
-} // namespace console
+} // namespace gamepad

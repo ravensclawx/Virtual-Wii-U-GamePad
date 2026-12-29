@@ -116,8 +116,14 @@ bool UsbTransport::Open(uint16_t vid, uint16_t pid, uint32_t locationId, std::st
     impl_->speed = MapSpeed(libusb_get_device_speed(found));
     if (rc != 0) {
         libusb_unref_device(found);
-        error = std::string("Could not open the USB Wi-Fi adapter: ") + libusb_strerror(rc) +
-                (rc == LIBUSB_ERROR_ACCESS ? " (no permission for the device: a udev rule is needed)" : "");
+#if defined(__APPLE__)
+        const char* hint = (rc == LIBUSB_ERROR_ACCESS) ? " (permission denied or another app has claimed the USB adapter)" : "";
+#elif defined(_WIN32)
+        const char* hint = (rc == LIBUSB_ERROR_ACCESS) ? " (ensure the adapter is bound to WinUSB)" : "";
+#else
+        const char* hint = (rc == LIBUSB_ERROR_ACCESS) ? " (no permission for the device: a udev rule is needed)" : "";
+#endif
+        error = std::string("Could not open the USB Wi-Fi adapter: ") + libusb_strerror(rc) + hint;
         return false;
     }
 

@@ -45,7 +45,7 @@ add_library(vwug_core STATIC
     src/debug/switches.cpp
     src/air/air.cpp
     src/air/world_clock.cpp
-    src/console/drh/video.cpp
+    src/gamepad/camera_encoder.cpp
     src/gamepad/flash.cpp
     src/gamepad/gamepad.cpp
     src/gamepad/i2c.cpp
@@ -65,7 +65,7 @@ add_library(vwug_core STATIC
     src/host/radio/radio_device.cpp
     src/host/radio/rtw8822b_tables.cpp
     src/host/radio/rtw8822bu.cpp
-    src/host/radio/softap.cpp
+    src/host/radio/wifi_crypto.cpp
     src/host/radio/softsta.cpp
     src/host/radio/usb_sta_bridge.cpp
     src/host/radio/usb_transport.cpp
@@ -138,6 +138,7 @@ add_custom_command(TARGET virtual-wii-u-gamepad POST_BUILD
 
 # ---- Tests
 enable_testing()
-add_executable(softsta_check tests/softsta_check.cpp)
+add_executable(softsta_check tests/softsta_check.cpp tests/support/softap.cpp)
+target_include_directories(softsta_check PRIVATE tests)
 target_link_libraries(softsta_check PRIVATE vwug_core)
 add_test(NAME softsta_check COMMAND softsta_check)

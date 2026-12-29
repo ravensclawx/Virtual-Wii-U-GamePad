@@ -34,21 +34,20 @@
 
 namespace host { class H264Encoder; }
 
-namespace console {
+namespace gamepad {
 
-struct DrhVideo {
+struct CameraEncoder {
     static constexpr uint32_t kBase = 0xF0008400u, kSize = 0xD00u;
-    static constexpr int kW = 854, kH = 480;
+    static constexpr int kW = 640, kH = 480;
 
     std::function<uint8_t*(uint32_t addr, uint32_t len)> mem;   // the chip's RAM
     bool edge = false;       // an acknowledge was written: the interrupt lines are sampled afresh
     bool trace = false;
 
-    // The same block is in the GamePad's chip, where its input is the camera (640 x 480): gamepad/soc.cpp.
-    explicit DrhVideo(int width = kW, int height = kH, const char* name = "DRH");
+    explicit CameraEncoder(int width = kW, int height = kH, const char* name = "gamepad");
     const int w, h;
     const char* const tag;
-    ~DrhVideo();
+    ~CameraEncoder();
     void Reset();
     static bool Owns(uint32_t a) { return a - kBase < kSize; }
     uint32_t Read(uint32_t a);               // a: word-aligned address
@@ -103,4 +102,4 @@ private:
     bool PutChunks(const std::vector<uint8_t>& data, uint32_t numChunks, std::vector<uint32_t>& outReports);
 };
 
-} // namespace console
+} // namespace gamepad
