@@ -108,6 +108,13 @@ void StartStdioToLogcat() {
 class AndroidIrDevice final : public gamepad::IrDevice {
 public:
     void Send(const uint8_t* data, uint32_t length, uint32_t baudRate, uint32_t mode) override {
+        __android_log_print(ANDROID_LOG_INFO, "VWUG-IR",
+                            "RawSend len=%u baud=%u mode=0x%x b0..3=%02x %02x %02x %02x",
+                            length, baudRate, mode,
+                            (data && length > 0) ? data[0] : 0,
+                            (data && length > 1) ? data[1] : 0,
+                            (data && length > 2) ? data[2] : 0,
+                            (data && length > 3) ? data[3] : 0);
         // Only handle TV Remote modulated carrier mode (UART2 mode bits 1..0 == 3)
         if (!data || length == 0 || (mode & 3u) != 3u) return;
 

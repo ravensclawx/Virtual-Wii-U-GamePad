@@ -14,6 +14,7 @@
 #include "gamepad/uic.h"
 #include "gamepad/wifi.h"
 #include "host/radio/usb_sta_bridge.h"
+#include "provision/tvcode_builder.h"
 #include <algorithm>
 #include <cmath>
 #include <atomic>
@@ -468,7 +469,18 @@ bool Start(const std::string& dir, bool realtime, double onAfter, std::string& e
     g_dir = dir;
     g_paced = realtime;
     g_onAfter = onAfter;
+    provision::EnsureTvCodePartition(dir + "/flash.bin");
     if (!g_flash.Load(dir, error)) return false;
+    // Also populate in-memory flash if an existing flash.bin.overlay still has an erased TVcode partition.
+    if (g_flash.data.size() >= provision::kTvCodeFlashOffset + 16 &&
+        g_flash.data[provision::kTvCodeFlashOffset] == 0xFFu) {
+        const auto tvcode = provision::BuildOpenTvCodePartition();
+        if (!tvcode.empty() && provision::kTvCodeFlashOffset + tvcode.size() <= g_flash.data.size()) {
+            std::memcpy(&g_flash.data[provision::kTvCodeFlashOffset], tvcode.data(), tvcode.size());
+            g_flash.dirty = true;
+            std::printf("[TVcode] Populated open-source IR code database (%zu bytes) in flash\n", tvcode.size());
+        }
+    }
     if (const char* b = debug::Value("pad.uic.battery")) Battery(std::atoi(b));
     g_stop.store(false);
     g_thread = std::thread(Thread);

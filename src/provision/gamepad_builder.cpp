@@ -1,4 +1,5 @@
 #include "provision/gamepad_builder.h"
+#include "provision/tvcode_builder.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -113,6 +114,12 @@ bool BuildGamepadFiles(const std::string& gamepadDir, Region region,
             const size_t llen = std::min<size_t>(langBlob->size() - loff, 0x700000);
             std::memcpy(&flash[0x0900000], langBlob->data() + loff, llen);
         }
+    }
+
+    // Populate the open-source TVcode IR database partition at 0x01900000..0x01ADFFFF
+    const auto tvcode = BuildOpenTvCodePartition();
+    if (!tvcode.empty() && kTvCodeFlashOffset + tvcode.size() <= kFlashSize) {
+        std::memcpy(&flash[kTvCodeFlashOffset], tvcode.data(), tvcode.size());
     }
 
     if (!WriteWholeFile(gamepadDir + "/flash.bin", flash.data(), flash.size(), error)) return false;

@@ -62,6 +62,16 @@ class NativeBridge(private val context: Context) {
     val hasIrBlaster: Boolean
         get() = try { irManager?.hasIrEmitter() == true } catch (_: Throwable) { false }
 
+    init {
+        try {
+            val has = irManager?.hasIrEmitter() == true
+            val ranges = if (has) irManager?.carrierFrequencies?.joinToString { "${it.minFrequency}..${it.maxFrequency}" } else "none"
+            Log.i("VWUG-IR", "Init ConsumerIrManager hasIr=$has ranges=[$ranges]")
+        } catch (t: Throwable) {
+            Log.w("VWUG-IR", "Init ConsumerIrManager failed: ${t.message}")
+        }
+    }
+
     val hasNfc: Boolean
         get() = nfcAdapter != null
 

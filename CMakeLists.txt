@@ -95,6 +95,7 @@ add_library(vwug_core STATIC
     src/gamepad/uic.cpp
     src/gamepad/video_decoder.cpp
     src/gamepad/wifi.cpp
+    src/provision/tvcode_builder.cpp
     src/host/posix.cpp
     src/host/net.cpp
     src/host/audio_jack.cpp

@@ -9,6 +9,7 @@
 #include "host/audio_jack.h"
 #include "host/ir/usb_ir.h"
 #include "host/nfc/usb_nfc.h"
+#include "provision/tvcode_builder.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -265,6 +266,32 @@ void TestIrToyPulseEncoding() {
           "All-zero IR stream produces empty IRToy payload");
 }
 
+void TestTvCodePartition() {
+    const auto tv = provision::BuildOpenTvCodePartition();
+    Check(tv.size() > 1024 && tv.size() <= provision::kTvCodeMaxSize, "TVcode partition size within bounds");
+    if (tv.size() > 32) {
+        Check(tv[0] == 3, "TVcode format version == 3");
+        Check(tv[9] == 1 && tv[10] == uint8_t('T'), "TVcode category 'T' present");
+        const uint16_t count = uint16_t((tv[11] << 8) | tv[12]);
+        Check(count >= 40, "TVcode contains >= 40 TV device entries");
+        // Verify Vizio (1758) and Samsung (2051) and LG (1423) and Sony (0) exist in sorted directory
+        bool foundVizio = false, foundSamsung = false, foundLg = false, foundSony = false;
+        const size_t dirOff = 0x11;
+        for (uint16_t i = 0; i < count; i++) {
+            const size_t e = dirOff + size_t(i) * 8;
+            const uint16_t code = uint16_t((tv[e] << 8) | tv[e + 1]);
+            const uint16_t tLen = uint16_t((tv[e + 6] << 8) | tv[e + 7]);
+            Check(tLen > 0 && tLen <= 3072, "TVcode device timing blob fits LVC_ 3072B limit");
+            if (code == 1758) foundVizio = true;
+            if (code == 2051) foundSamsung = true;
+            if (code == 1423) foundLg = true;
+            if (code == 0) foundSony = true;
+        }
+        Check(foundVizio && foundSamsung && foundLg && foundSony,
+              "TVcode includes Vizio (T1758), Samsung (T2051), LG (T1423), Sony (T0000)");
+    }
+}
+
 void TestHostDiscoverySmoke() {
     // Smoke-test real host hardware queries (must not crash when no dongles are attached)
     const bool hp = host::HostHeadphonesConnected();
@@ -280,6 +307,7 @@ int main() {
     TestNfcType2Amiibo();
     TestNfcFeliCa();
     TestIrToyPulseEncoding();
+    TestTvCodePartition();
     TestHostDiscoverySmoke();
     if (gFailures == 0) {
         std::printf("hardware_peripherals_check: all checks passed\n");

@@ -107,9 +107,12 @@ class MainActivity : ComponentActivity() {
     private val touchControlsState = mutableStateOf(false)
     private val volumeState = mutableFloatStateOf(1f)
 
+    private var permissionRequestPending = false
+
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
+        permissionRequestPending = false
         bridge.nativeSetMicPermitted(results[Manifest.permission.RECORD_AUDIO] == true)
         frontCamera.permitted = results[Manifest.permission.CAMERA] == true
     }
@@ -277,7 +280,8 @@ class MainActivity : ComponentActivity() {
                     if (st.cameraOn && ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                         needed += Manifest.permission.CAMERA
                     }
-                    if (needed.isNotEmpty()) {
+                    if (needed.isNotEmpty() && !permissionRequestPending) {
+                        permissionRequestPending = true
                         permissionLauncher.launch(needed.toTypedArray())
                     }
                 } else {
