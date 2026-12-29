@@ -4,7 +4,7 @@ A standalone, hardware-emulated **Wii U GamePad** that runs Nintendo's official 
 
 ## Features
 
-- **Real GamePad Firmware & Setup Assistant:** Downloads only the two GamePad NUS titles (~15–20 MB total: GamePad Firmware + Language Pack) using the Wii U Common Key — or imports existing `flash.bin` + `uic_eeprom.bin`.
+- **Real GamePad Firmware & Setup Assistant:** Downloads only the two GamePad NUS titles (~15–20 MB total: GamePad Firmware + Language Pack) using the Wii U Common Key.
 - **Direct 5 GHz Wireless Link to a Real Wii U:** Userspace IEEE 802.11n 5 GHz Station (`SoftSta`) over `libusb` (`RTL8822BU`):
   - Native WPS PIN pairing (4 symbols on TV ↔ GamePad screen)
   - Nintendo's custom WPA2-PSK 4-way handshake (rotated PTK, `A4:C0:E1` RSN & GTK KDE, AES-128-CCMP)

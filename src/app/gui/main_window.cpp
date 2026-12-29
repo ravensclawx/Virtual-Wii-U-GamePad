@@ -114,10 +114,7 @@ void MainWindow::BuildMenus() {
     });
     auto* redownload = file->addAction("Download Firmware…");
     connect(redownload, &QAction::triggered, this, [this] {
-        uint32_t loc = settings_.usbWifiLocation;
-        if (RunSetupAssistant(dataFolder_, false, loc, this)) {
-            settings_.usbWifiLocation = loc;
-            settings_.Save();
+        if (RunSetupAssistant(dataFolder_, false, this)) {
             gamepad::Stop();
             std::string err;
             if (!StartGamepad(err, 0, true)) {

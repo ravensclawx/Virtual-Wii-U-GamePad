@@ -1,7 +1,6 @@
 #include "app/gui/setup_dialog.h"
 #include "app/gui/design.h"
 #include "app/prefs.h"
-#include "host/radio/usb_sta_bridge.h"
 #include "provision/gamepad_provisioner.h"
 #include "provision/keys.h"
 #include <QApplication>
@@ -34,11 +33,11 @@ QString Str(const std::string& s) { return QString::fromStdString(s); }
 
 class SetupDialog final : public QDialog {
 public:
-    SetupDialog(const std::string& dataFolder, bool firstRun, uint32_t initialUsbLoc, QWidget* parent)
+    SetupDialog(const std::string& dataFolder, bool firstRun, QWidget* parent)
         : QDialog(parent, Qt::Dialog | Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
-          dataFolder_(dataFolder), usbLoc_(initialUsbLoc) {
+          dataFolder_(dataFolder) {
         setObjectName("setupWindow");
-        setWindowTitle(firstRun ? "Set Up Virtual Wii U GamePad" : "Download GamePad Firmware");
+        setWindowTitle(firstRun ? "Set Up Virtual Wii U GamePad" : "Download Firmware");
 
         auto* root = new QVBoxLayout(this);
         root->setContentsMargins(0, 0, 0, 0);
@@ -61,22 +60,18 @@ public:
             f.setBold(true);
             title->setFont(f);
             head->addWidget(title);
-            head->addWidget(Hint("Downloads only the Wii U GamePad firmware (~15 MB) and connects to a real Wii U over 5 GHz USB Wi-Fi."));
+            head->addWidget(Hint("Downloads the official Wii U GamePad firmware (~15 MB)."));
             body->addLayout(head);
         }
 
-        auto* form = new Form(520);
+        auto* form = new Form(500);
 
-        form->Section("GamePad Firmware");
+        form->Section("Firmware");
         region_ = new QComboBox;
         region_->addItems({"North America (USA)", "Europe (EUR)", "Japan (JPN)"});
-        region_->setMinimumWidth(220);
+        region_->setFixedWidth(240);
         connect(region_, &QComboBox::activated, this, [this] { SaveFields(); });
         form->Row("Region", region_);
-
-        importExisting_ = new QPushButton("Import Existing Files…");
-        connect(importExisting_, &QPushButton::clicked, this, [this] { ImportExisting(); });
-        form->Row("Already have flash.bin?", importExisting_);
 
         form->Section("Encryption Key");
         importKeys_ = new QPushButton("Import keys.txt / otp.bin…");
@@ -90,22 +85,14 @@ public:
         commonKey_ = new QLineEdit;
         commonKey_->setEchoMode(QLineEdit::Password);
         commonKey_->setPlaceholderText("32 hexadecimal digits");
-        commonKey_->setMinimumWidth(280);
+        commonKey_->setFixedWidth(240);
         QFont mono = commonKey_->font();
         mono.setStyleHint(QFont::Monospace);
         mono.setFamily("monospace");
         commonKey_->setFont(mono);
         connect(commonKey_, &QLineEdit::textChanged, this, [this] { SaveFields(); });
         form->Row("Wii U Common Key", commonKey_);
-        form->Footer("Only the Wii U Common Key is needed to decrypt the official GamePad firmware from Nintendo's servers.");
-
-        form->Section("5 GHz USB Wi-Fi Adapter");
-        adapterCombo_ = new QComboBox;
-        adapterCombo_->setMinimumWidth(230);
-        refreshBtn_ = new QPushButton("Refresh");
-        connect(refreshBtn_, &QPushButton::clicked, this, [this] { RefreshAdapters(); });
-        form->Row("Adapter", {adapterCombo_, refreshBtn_});
-        form->Footer("Choose the dedicated 5 GHz USB Wi-Fi adapter (RTL8822BU, e.g. NETGEAR A6150) used to pair with your real Wii U.");
+        form->Footer("Required to decrypt the official GamePad firmware from Nintendo's servers.");
 
         body->addWidget(form);
 
@@ -143,7 +130,6 @@ public:
         root->addLayout(actions);
 
         LoadFields();
-        RefreshAdapters();
         FitDialog(this);
         ApplyDarkTitleBar(this);
     }
@@ -154,7 +140,6 @@ public:
     }
 
     bool Completed() const { return completed_; }
-    uint32_t SelectedUsbLocation() const { return usbLoc_; }
 
 protected:
     void closeEvent(QCloseEvent* e) override {
@@ -176,31 +161,6 @@ private:
         prefs::Set("Provision.Region", std::to_string(region_->currentIndex()));
         if (commonKey_->text().isEmpty()) prefs::Remove("Provision.KeyCommon");
         else prefs::Set("Provision.KeyCommon", commonKey_->text().toStdString());
-        if (adapterCombo_->currentIndex() >= 0) {
-            usbLoc_ = adapterCombo_->currentData().toUInt();
-        }
-    }
-
-    void RefreshAdapters() {
-        const auto adapters = host::radio::UsbStaBridge::ListAdapters();
-        adapterCombo_->clear();
-        adapterCombo_->addItem("Auto-select First Supported Adapter", 0u);
-        int selectIdx = 0;
-        for (const auto& a : adapters) {
-            const QString label = QString("%1 (%2:%3)")
-                .arg(Str(a.displayName))
-                .arg(a.vid, 4, 16, QChar('0'))
-                .arg(a.pid, 4, 16, QChar('0'));
-            adapterCombo_->addItem(label, a.locationId);
-            if (usbLoc_ != 0 && a.locationId == usbLoc_) selectIdx = adapterCombo_->count() - 1;
-            else if (usbLoc_ == 0 && adapters.size() == 1) selectIdx = adapterCombo_->count() - 1;
-        }
-        adapterCombo_->setCurrentIndex(selectIdx);
-        if (adapters.empty()) {
-            stage_->setText("No supported RTL8822BU USB Wi-Fi adapter detected yet — you can plug one in anytime.");
-        } else {
-            stage_->clear();
-        }
     }
 
     void ImportKeys(const std::string& path) {
@@ -229,28 +189,10 @@ private:
         }
     }
 
-    void ImportExisting() {
-        const QString dir = QFileDialog::getExistingDirectory(
-            this, "Choose folder containing flash.bin and uic_eeprom.bin");
-        if (dir.isEmpty()) return;
-        SaveFields();
-        const std::string dst = (std::filesystem::path(dataFolder_) / "system" / "gamepad").string();
-        std::string err;
-        if (!provision::ImportExistingGamepadFiles(dir.toStdString(), dst, err)) {
-            QMessageBox::warning(this, "Import Failed", Str(err));
-            return;
-        }
-        completed_ = true;
-        accept();
-    }
-
     void SetInputsEnabled(bool en) {
         region_->setEnabled(en);
         commonKey_->setEnabled(en);
         importKeys_->setEnabled(en);
-        importExisting_->setEnabled(en);
-        adapterCombo_->setEnabled(en);
-        refreshBtn_->setEnabled(en);
         start_->setEnabled(en);
         start_->setVisible(en);
         progressBox_->setVisible(!en);
@@ -345,16 +287,15 @@ private:
     std::string dataFolder_;
     bool loading_ = false;
     bool completed_ = false;
-    uint32_t usbLoc_ = 0;
 
     std::shared_ptr<std::atomic<bool>> running_ = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<bool>> cancelFlag_ = std::make_shared<std::atomic<bool>>(false);
     std::thread worker_;
 
     QScrollArea* scroll_ = nullptr;
-    QComboBox *region_ = nullptr, *adapterCombo_ = nullptr;
+    QComboBox* region_ = nullptr;
     QLineEdit* commonKey_ = nullptr;
-    QPushButton *importKeys_ = nullptr, *importExisting_ = nullptr, *refreshBtn_ = nullptr;
+    QPushButton* importKeys_ = nullptr;
     QPushButton *cancel_ = nullptr, *start_ = nullptr;
     QLabel *stage_ = nullptr, *percent_ = nullptr;
     QProgressBar* progress_ = nullptr;
@@ -363,14 +304,9 @@ private:
 
 } // namespace
 
-bool RunSetupAssistant(const std::string& dataFolder, bool firstRun,
-                       uint32_t& selectedUsbLocation, QWidget* parent) {
-    SetupDialog dlg(dataFolder, firstRun, selectedUsbLocation, parent);
-    if (dlg.exec() == QDialog::Accepted && dlg.Completed()) {
-        selectedUsbLocation = dlg.SelectedUsbLocation();
-        return true;
-    }
-    return false;
+bool RunSetupAssistant(const std::string& dataFolder, bool firstRun, QWidget* parent) {
+    SetupDialog dlg(dataFolder, firstRun, parent);
+    return dlg.exec() == QDialog::Accepted && dlg.Completed();
 }
 
 } // namespace app::gui

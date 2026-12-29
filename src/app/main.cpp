@@ -274,12 +274,9 @@ int main(int argc, char** argv) {
 
     std::error_code ec;
     if (!std::filesystem::is_regular_file(padDir / "flash.bin", ec)) {
-        uint32_t loc = settings.usbWifiLocation;
-        if (!app::gui::RunSetupAssistant(dataDir, /*firstRun=*/true, loc)) {
+        if (!app::gui::RunSetupAssistant(dataDir, /*firstRun=*/true)) {
             return 0;
         }
-        settings.usbWifiLocation = loc;
-        settings.Save();
     }
 
     app::gui::MainWindow win(dataDir, settings);
