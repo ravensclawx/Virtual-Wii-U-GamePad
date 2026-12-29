@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Supported 5 GHz RTL8822BU USB Wi-Fi adapters (matching src/host/radio/rtw8822bu_ids.h) -->
+    <usb-device vendor-id="2118" product-id="36949" /> <!-- 0846:9055 Netgear A6150 -->
+    <usb-device vendor-id="3034" product-id="47122" /> <!-- 0BDA:B812 Realtek RTL8822BU -->
+    <usb-device vendor-id="3034" product-id="47148" /> <!-- 0BDA:B82C Realtek RTL8822BU -->
+    <usb-device vendor-id="3034" product-id="47130" /> <!-- 0BDA:B81A Realtek RTL8822BU -->
+    <usb-device vendor-id="9047" product-id="301" />   <!-- 2357:012D TP-Link Archer T3U -->
+    <usb-device vendor-id="9047" product-id="312" />   <!-- 2357:0138 TP-Link Archer T3U Plus -->
+    <usb-device vendor-id="9047" product-id="277" />   <!-- 2357:0115 TP-Link Archer T4U v3 -->
+    <usb-device vendor-id="2821" product-id="6209" />  <!-- 0B05:1841 ASUS USB-AC55 B1 -->
+    <usb-device vendor-id="2821" product-id="6220" />  <!-- 0B05:184C ASUS USB-AC53 Nano -->
+    <usb-device vendor-id="2821" product-id="6570" />  <!-- 0B05:19AA ASUS USB-AC58 -->
+    <usb-device vendor-id="5041" product-id="67" />    <!-- 13B1:0043 Linksys WUSB6400M -->
+    <usb-device vendor-id="8193" product-id="13084" /> <!-- 2001:331C D-Link DWA-182 D1 -->
+    <usb-device vendor-id="8193" product-id="13086" /> <!-- 2001:331E D-Link DWA-181 -->
+    <usb-device vendor-id="29586" product-id="47138" /><!-- 7392:B822 Edimax EW-7822ULC -->
+    <usb-device vendor-id="29586" product-id="51234" /><!-- 7392:C822 Edimax EW-7822UTC -->
+    <usb-device vendor-id="8436" product-id="32906" /> <!-- 20F4:808A TRENDnet TEW-808UBM -->
+</resources>

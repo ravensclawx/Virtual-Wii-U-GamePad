@@ -2,3 +2,8 @@ build/
 *.user
 .DS_Store
 compile_commands.json
+android/.gradle/
+android/local.properties
+android/app/build/
+android/app/.cxx/
+android/.idea/

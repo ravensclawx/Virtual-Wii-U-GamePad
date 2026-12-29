@@ -14,8 +14,26 @@ namespace host::radio {
 
 namespace {
 
+#ifdef __ANDROID__
+struct AndroidUsbSlot {
+    std::mutex mu;
+    int fd = -1;
+    uint16_t vid = 0;
+    uint16_t pid = 0;
+    std::string product;
+};
+AndroidUsbSlot& AndroidSlot() {
+    static AndroidUsbSlot s;
+    return s;
+}
+#endif
+
 libusb_context* Context() {
     static libusb_context* ctx = [] {
+#ifdef __ANDROID__
+        // Android unprivileged apps cannot enumerate /dev/bus/usb directly; UsbManager supplies an open fd.
+        libusb_set_option(nullptr, LIBUSB_OPTION_NO_DEVICE_DISCOVERY);
+#endif
         libusb_context* c = nullptr;
         if (libusb_init(&c) != 0) { std::fprintf(stderr, "[USB] libusb could not start\n"); return (libusb_context*)nullptr; }
         return c;
@@ -33,6 +51,7 @@ UsbSpeed MapSpeed(int s) {
     }
 }
 
+#ifndef __ANDROID__
 uint32_t LocationOf(libusb_device* d) {
     uint8_t ports[8];
     const int n = libusb_get_port_numbers(d, ports, sizeof ports);
@@ -47,11 +66,48 @@ std::string StringOf(libusb_device_handle* h, uint8_t index) {
     const int n = libusb_get_string_descriptor_ascii(h, index, buf, sizeof buf);
     return n > 0 ? std::string(reinterpret_cast<char*>(buf), size_t(n)) : std::string();
 }
+#endif
 
 } // namespace
 
+#ifdef __ANDROID__
+void SetAndroidUsbDevice(int fd, uint16_t vid, uint16_t pid, const std::string& product) {
+    auto& s = AndroidSlot();
+    std::lock_guard<std::mutex> lk(s.mu);
+    s.fd = fd;
+    s.vid = vid;
+    s.pid = pid;
+    s.product = product;
+}
+
+void ClearAndroidUsbDevice() {
+    auto& s = AndroidSlot();
+    std::lock_guard<std::mutex> lk(s.mu);
+    s.fd = -1;
+    s.vid = 0;
+    s.pid = 0;
+    s.product.clear();
+}
+#endif
+
 std::vector<UsbDeviceInfo> EnumerateUsbDevices() {
     std::vector<UsbDeviceInfo> out;
+#ifdef __ANDROID__
+    {
+        auto& s = AndroidSlot();
+        std::lock_guard<std::mutex> lk(s.mu);
+        if (s.fd >= 0 && s.vid != 0) {
+            UsbDeviceInfo info;
+            info.vid = s.vid;
+            info.pid = s.pid;
+            info.locationId = 0x01000001u;
+            info.speed = UsbSpeed::High;
+            info.product = s.product;
+            out.push_back(std::move(info));
+        }
+    }
+    return out;
+#else
     libusb_context* ctx = Context();
     if (!ctx) return out;
     libusb_device** list = nullptr;
@@ -75,6 +131,7 @@ std::vector<UsbDeviceInfo> EnumerateUsbDevices() {
     }
     if (list) libusb_free_device_list(list, 1);
     return out;
+#endif
 }
 
 struct UsbTransport::Impl {
@@ -100,9 +157,28 @@ bool UsbTransport::Open(uint16_t vid, uint16_t pid, uint32_t locationId, std::st
     Close();
     libusb_context* ctx = Context();
     if (!ctx) { error = "libusb is not available"; return false; }
+
+    libusb_device* found = nullptr;
+    libusb_device_handle* h = nullptr;
+#ifdef __ANDROID__
+    (void)locationId;
+    int sysFd = -1;
+    {
+        auto& s = AndroidSlot();
+        std::lock_guard<std::mutex> lk(s.mu);
+        if (s.fd >= 0 && (vid == 0 || (s.vid == vid && s.pid == pid))) sysFd = s.fd;
+    }
+    if (sysFd < 0) { error = "No Android USB Wi-Fi adapter granted"; return false; }
+    const int rc = libusb_wrap_sys_device(ctx, static_cast<intptr_t>(sysFd), &h);
+    if (rc != 0 || !h) {
+        error = std::string("libusb_wrap_sys_device failed: ") + libusb_strerror(rc);
+        return false;
+    }
+    found = libusb_ref_device(libusb_get_device(h));
+    impl_->speed = MapSpeed(libusb_get_device_speed(found));
+#else
     libusb_device** list = nullptr;
     const ssize_t n = libusb_get_device_list(ctx, &list);
-    libusb_device* found = nullptr;
     for (ssize_t i = 0; i < n && !found; i++) {
         libusb_device_descriptor dd{};
         if (libusb_get_device_descriptor(list[i], &dd) != 0 || dd.idVendor != vid || dd.idProduct != pid) continue;
@@ -111,7 +187,6 @@ bool UsbTransport::Open(uint16_t vid, uint16_t pid, uint32_t locationId, std::st
     if (list) libusb_free_device_list(list, 1);
     if (!found) { error = "USB Wi-Fi adapter not found"; return false; }
 
-    libusb_device_handle* h = nullptr;
     const int rc = libusb_open(found, &h);
     impl_->speed = MapSpeed(libusb_get_device_speed(found));
     if (rc != 0) {
@@ -126,6 +201,7 @@ bool UsbTransport::Open(uint16_t vid, uint16_t pid, uint32_t locationId, std::st
         error = std::string("Could not open the USB Wi-Fi adapter: ") + libusb_strerror(rc) + hint;
         return false;
     }
+#endif
 
     // Configuration 1 if the device has none (some hubs leave vendor devices unconfigured).
     int cfg = 0;

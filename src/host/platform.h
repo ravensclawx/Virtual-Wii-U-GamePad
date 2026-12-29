@@ -69,7 +69,7 @@ inline void SetThreadName(const char* name) {
 // steers emulated CPU/GPU/DSP threads onto the high-frequency performance core cluster (sharing the larger
 // P-cluster L2 cache), while SetThreadInteractive() keeps background I/O/video threads free to use all cores.
 namespace detail {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
 struct CpuTopology {
     cpu_set_t all{};
     cpu_set_t perf{};
@@ -121,7 +121,7 @@ inline const CpuTopology& Topology() {
 } // namespace detail
 
 inline unsigned PerformanceCoreCount() {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
     const auto& t = detail::Topology();
     if (t.hasHetero && t.perfCount > 0) return t.perfCount;
 #endif
@@ -134,7 +134,7 @@ inline void SetThreadInteractive() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 #elif defined(__APPLE__)
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-#elif defined(__linux__)
+#elif defined(__linux__) && !defined(__ANDROID__)
     const auto& t = detail::Topology();
     if (t.hasHetero) pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &t.all);
 #endif
@@ -145,7 +145,7 @@ inline void SetThreadPerformance() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 #elif defined(__APPLE__)
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-#elif defined(__linux__)
+#elif defined(__linux__) && !defined(__ANDROID__)
     const auto& t = detail::Topology();
     if (t.hasHetero) pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &t.perf);
 #endif
@@ -193,7 +193,7 @@ inline std::string ExecutablePath() {
 inline int SwapPaths(const char* a, const char* b) {
 #if defined(__APPLE__)
     return ::renamex_np(a, b, RENAME_SWAP);
-#elif defined(__linux__)
+#elif defined(__linux__) && !defined(__ANDROID__)
     return ::renameat2(AT_FDCWD, a, AT_FDCWD, b, RENAME_EXCHANGE);
 #elif defined(_WIN32)
     // Three renames through a temporary name, as near to atomic as Windows allows: a crash between them leaves
@@ -237,6 +237,22 @@ inline bool CloneFile(const char* from, const char* to) {
     if (in < 0) return false;
     const int out = ::open(to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (out < 0) { ::close(in); return false; }
+#if defined(__ANDROID__)
+    bool ok = true;
+    char buf[65536];
+    for (;;) {
+        const ssize_t r = ::read(in, buf, sizeof buf);
+        if (r == 0) break;
+        if (r < 0) { ok = false; break; }
+        ssize_t off = 0;
+        while (off < r) {
+            const ssize_t w = ::write(out, buf + off, size_t(r - off));
+            if (w <= 0) { ok = false; break; }
+            off += w;
+        }
+        if (!ok) break;
+    }
+#else
     bool ok = ::ioctl(out, FICLONE, in) == 0;
     if (!ok) {
         struct stat st{};
@@ -246,6 +262,7 @@ inline bool CloneFile(const char* from, const char* to) {
             if (n <= 0) ok = false; else left -= n;
         }
     }
+#endif
     ::close(in);
     if (::close(out) != 0) ok = false;
     if (!ok) ::unlink(to);

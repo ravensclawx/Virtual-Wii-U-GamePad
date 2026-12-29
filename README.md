@@ -37,6 +37,15 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
+### Android (arm64-v8a)
+Native Material 3 Android frontend sharing `vwug_core` and `vwug_provision` via NDK CMake, supporting USB-C OTG 5 GHz Wi-Fi adapters (zero root via `UsbManager` + `libusb_wrap_sys_device`), built-in NFC (`NfcA` amiibo + `NfcF` FeliCa), built-in IR blaster (`ConsumerIrManager`), 6-axis IMU, AAudio speaker/mic, linear haptics, and front camera.
+
+```bash
+cd android
+./gradlew assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
 ### Linux (udev permissions)
 To open your 5 GHz USB Wi-Fi adapter without root on Linux:
 

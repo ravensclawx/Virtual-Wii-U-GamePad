@@ -37,6 +37,13 @@ struct UsbPipeInfo {
 // Enumerates all currently attached USB devices.
 std::vector<UsbDeviceInfo> EnumerateUsbDevices();
 
+#ifdef __ANDROID__
+// Registers a USB device file descriptor opened by Android UsbManager (zero root).
+// `UsbTransport::Open` wraps this fd with `libusb_wrap_sys_device`.
+void SetAndroidUsbDevice(int fd, uint16_t vid, uint16_t pid, const std::string& product);
+void ClearAndroidUsbDevice();
+#endif
+
 class UsbTransport {
 public:
     UsbTransport();
