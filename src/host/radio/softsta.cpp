@@ -20,10 +20,10 @@ constexpr uint8_t kWmmInfoIe[9] = {
     0xDD, 0x07, 0x00, 0x50, 0xF2, 0x02, 0x00, 0x01, 0x00
 };
 
-// WPS AssocReq IE (Version 1.0 + Request Type = Enrollee Info Only)
+// Nintendo WPS AssocReq IE (OUI A4:C0:E1:F4, Version 1.0 + Request Type = Enrollee Info Only)
 constexpr uint8_t kWpsAssocReqIe[16] = {
     0xDD, 0x0E,
-    0x00, 0x50, 0xF2, 0x04,
+    0xA4, 0xC0, 0xE1, 0xF4,
     0x10, 0x4A, 0x00, 0x01, 0x10, // Version: 1.0
     0x10, 0x3A, 0x00, 0x01, 0x00  // Request Type: Enrollee, Info Only
 };
@@ -278,6 +278,8 @@ std::vector<ScannedNetwork> SoftSta::Scan(const uint8_t ownMac[6],
     const int activeDwellMs = fastTestTimings_ ? 8 : 75;
     const int passiveDwellMs = fastTestTimings_ ? 10 : 120;
 
+    std::printf("[SoftSTA] Scanning %zu 5 GHz channels (target=\"%s\")...\n",
+                chList.size(), targetSsid.c_str());
     bool foundTarget = false;
     for (uint8_t ch : chList) {
         if (!running_.load(std::memory_order_acquire)) break;
@@ -293,8 +295,9 @@ std::vector<ScannedNetwork> SoftSta::Scan(const uint8_t ownMac[6],
             SendProbeReq(ownMac, targetSsid);
         }
         const int totalMs = dfs ? passiveDwellMs : activeDwellMs;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(totalMs);
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(totalMs);
         bool sentSecondProbe = false;
+        bool extendedForBeacon = false;
 
         while (running_.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(std::chrono::milliseconds(fastTestTimings_ ? 2 : 10));
@@ -302,6 +305,17 @@ std::vector<ScannedNetwork> SoftSta::Scan(const uint8_t ownMac[6],
                 std::chrono::steady_clock::now() >= deadline - std::chrono::milliseconds(totalMs / 2)) {
                 SendProbeReq(ownMac, targetSsid);
                 sentSecondProbe = true;
+            }
+            if (!dfs && !extendedForBeacon && !fastTestTimings_) {
+                std::lock_guard<std::mutex> lk(mutex_);
+                for (const auto& net : scanResults_) {
+                    if (net.channel == ch) {
+                        // Ensure dwell covers >1 full 102.4 ms beacon interval so we capture BOTH Beacon + ProbeResp IEs!
+                        deadline = std::max(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(115));
+                        extendedForBeacon = true;
+                        break;
+                    }
+                }
             }
             if (!targetSsid.empty()) {
                 std::lock_guard<std::mutex> lk(mutex_);
@@ -842,16 +856,14 @@ void SoftSta::ProcessBeaconOrProbeRespLocked(const uint8_t* frame, size_t len, c
         } else if (id == 0x30) {
             hasRsn = true;
             if (el >= 6 && std::memcmp(v + 2, crypto::kNintendoOui, 3) == 0) hasNintendoRsn = true;
-            keepIe(frame + p, el);
-        } else if (id == 0xDD && el >= 4) {
-            // Keep WPS (00:50:F2:04), Nintendo (A4:C0:E1 / 00:17:AB), and Broadcom vendor IEs; skip bulky WMM duplicates
-            const bool isWmm = (v[0] == 0x00 && v[1] == 0x50 && v[2] == 0xF2 && v[3] == 0x02);
-            if (!isWmm) keepIe(frame + p, el);
         }
+        // Preserve full raw 802.11 IEs (like Broadcom wl_bss_info_t) up to 512 bytes
+        keepIe(frame + p, el);
         p += 2 + el;
     }
 
-    if (ssid.empty()) return;
+    if (ssid.empty() || ssid[0] == '\0') return;
+    const bool isProbeResp = (((frame[0] >> 4) & 0x0Fu) == 5);
     // Filter for Wii U DRH networks ("WiiU*") or exact target SSID
     const bool isWiiU = (ssid.size() >= 4 && ssid.compare(0, 4, "WiiU") == 0);
     if (!isWiiU && (scanTargetSsid_.empty() || ssid != scanTargetSsid_)) return;
@@ -877,7 +889,46 @@ void SoftSta::ProcessBeaconOrProbeRespLocked(const uint8_t* frame, size_t len, c
     it->wsec = (hasRsn || (cap & 0x0010u)) ? 4u : 0u;
     it->wpa = (hasNintendoRsn || hasRsn) ? 0x80u : 0u;
     it->beaconTsfUs = tsf;
-    if (!keptIes.empty()) it->ies = std::move(keptIes);
+    // Merge IEs from both Beacons and Probe Responses (like real Broadcom FullMAC scan cache):
+    // e.g. Wii U puts 00:90:4C:07 in Beacons and full A4:C0:E1:F4 WPS IE in Probe Responses!
+    if (!keptIes.empty()) {
+        if (it->ies.empty()) {
+            it->ies = std::move(keptIes);
+        } else {
+            // Start with the base set (prefer ProbeResp as base, or existing if current is Beacon)
+            const std::vector<uint8_t>& base = isProbeResp ? keptIes : it->ies;
+            const std::vector<uint8_t>& extra = isProbeResp ? it->ies : keptIes;
+            std::vector<uint8_t> merged = base;
+
+            // Append any 0xDD vendor IEs from `extra` whose 4-byte OUI+type isn't already in `merged`
+            // (or replace if `extra` has a longer payload for the same OUI+type).
+            for (size_t ep = 0; ep + 2 <= extra.size(); ) {
+                const uint8_t eid = extra[ep], eel = extra[ep + 1];
+                if (ep + 2 + eel > extra.size()) break;
+                if (eid == 0xDD && eel >= 4) {
+                    bool found = false;
+                    for (size_t mp = 0; mp + 2 <= merged.size(); ) {
+                        const uint8_t mid = merged[mp], mel = merged[mp + 1];
+                        if (mp + 2 + mel > merged.size()) break;
+                        if (mid == 0xDD && mel >= 4 && std::memcmp(&merged[mp + 2], &extra[ep + 2], 4) == 0) {
+                            found = true;
+                            if (eel > mel && merged.size() - mel + eel <= 512) {
+                                merged.erase(merged.begin() + long(mp), merged.begin() + long(mp + 2 + mel));
+                                merged.insert(merged.begin() + long(mp), extra.begin() + long(ep), extra.begin() + long(ep + 2 + eel));
+                            }
+                            break;
+                        }
+                        mp += 2 + mel;
+                    }
+                    if (!found && merged.size() + 2 + eel <= 512) {
+                        merged.insert(merged.end(), extra.begin() + long(ep), extra.begin() + long(ep + 2 + eel));
+                    }
+                }
+                ep += 2 + eel;
+            }
+            it->ies = std::move(merged);
+        }
+    }
     it->seenAt = std::chrono::steady_clock::now();
 }
 

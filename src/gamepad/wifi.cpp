@@ -236,15 +236,23 @@ struct Wifi::Impl final : Station::Chip, soc::SdioCard {
             uint8_t *b = od + o; memset(b, 0, L);
             uint32_t ver = 108; memcpy(b, &ver, 4); memcpy(b + 4, &L, 4);
             memcpy(b + 8, net.bssid, 6);
+            const uint8_t ch = net.channel ? net.channel : 36;
             b[16] = net.wsec ? 0x11 : 0x01;                   /* ESS, privacy if secured */
             b[18] = (uint8_t)net.ssid_len; memcpy(b + 19, net.ssid, net.ssid_len);
-            b[72] = net.channel ? net.channel : 36; b[73] = 0x1b;
+            b[72] = ch; b[73] = 0x1b;                         /* chanspec: 5 GHz 20 MHz */
             int16_t rssi = net.rssi; memcpy(b + 78, &rssi, 2);
+            b[80] = uint8_t(int8_t(-95));                     /* phy_noise */
+            b[81] = 1;                                        /* n_cap */
+            b[88] = ch;                                       /* ctl_ch (read by LVC 0x86c86 for 5 GHz band!) */
             uint16_t io = 128; uint32_t il = net.ie_len; memcpy(b + 116, &io, 2); memcpy(b + 120, &il, 4);
             if (net.ie_len > 0) memcpy(b + 128, net.ie, net.ie_len);
             o += L; count++;
         }
         uint32_t ver = 108; memcpy(od, &o, 4); memcpy(od + 4, &ver, 4); memcpy(od + 8, &count, 4);
+        if (LogSome() && count > 0) {
+            fprintf(stderr, "[wifi]   ScanResults -> count=%u ssid=\"%.*s\" ch=%u rssi=%d wsec=%u ie_len=%d\n",
+                    count, nets[0].ssid_len, nets[0].ssid, nets[0].channel, nets[0].rssi, nets[0].wsec, nets[0].ie_len);
+        }
         return 0;
     }
 
@@ -354,26 +362,15 @@ struct Wifi::Impl final : Station::Chip, soc::SdioCard {
         if (set && !strcmp(name, "pkt_filter_add") && avail >= 15 + 32) { memcpy(wake_from, data + 15 + 20 + 6, 6); SaveWake(); }
         if (set && !strcmp(name, "pkt_filter_enable") && avail >= 18 + 8) { wake_filter = data[18 + 4] != 0; SaveWake(); }
         if (set && !strcmp(name, "iscan")) {
-            // Incremental scan (used during pairing): kick off async 5 GHz scan
-            std::vector<uint8_t> chs;
-            std::string target;
+            // Incremental scan (used during pairing): kick off async 5 GHz scan for WiiU* APs.
             const int at = (int)strlen(name) + 1;
             // wl_iscan_params_t: version(4) + action(2) + scan_duration(2) + wl_scan_params_t
-            if (avail >= at + 8 + 36) {
-                uint32_t sl = 0;
-                memcpy(&sl, data + at + 8, 4);
-                if (sl > 0 && sl <= 32) target.assign(reinterpret_cast<const char*>(data + at + 12), sl);
+            uint16_t action = 1;
+            if (avail >= at + 6) memcpy(&action, data + at + 4, 2);
+            if (action == 1 || action == 0) {
+                station.StartScan(mac, {}, {});
+                scan_waiting = true;
             }
-            if (avail >= at + 8 + 68) {
-                uint32_t cn = 0;
-                memcpy(&cn, data + at + 8 + 64, 4);
-                cn &= 0xffff;
-                for (uint32_t k = 0; k < cn && k < 64 && at + 8 + 68 + 2 * (int)k + 1 < avail; k++) {
-                    chs.push_back(data[at + 8 + 68 + 2 * k]);
-                }
-            }
-            station.StartScan(mac, chs, target);
-            scan_waiting = true;
         }
         if (set && cmd == 50 && avail >= 68) {           /* WLC_SCAN: the channels asked for (none: all) */
             std::string target;

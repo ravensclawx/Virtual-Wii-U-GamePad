@@ -977,6 +977,7 @@ void Rtw8822buDevice::PhyInit() {
     Write32Mask(0x1990, 0x3Fu, 0x30);
     Write32Mask(0x1990, (1u << 11) | (1u << 10), 0x3);
     Write32Mask(0x0974, 0x3Fu, 0x3F);
+    Write32Mask(0x0974, (1u << 11) | (1u << 10), 0x3);
     // Route RF front-end DPDT antenna switch to Wi-Fi & disable LTECOEX (from rtw8822b_coex_cfg_*)
     Write8Clr(REG_LED_CFG + 2, 0x80);        // BIT_DPDT_SEL_EN = 0
     Write8Set(REG_LED_CFG + 3, 0x01);        // BIT_DPDT_WL_SEL = 1
@@ -1079,6 +1080,8 @@ void Rtw8822buDevice::SetChannelMac(uint8_t channel, uint8_t bw, uint8_t priIdx)
     uint8_t cck = Read8(REG_CCK_CHECK) & ~0x80u;
     if (channel > 14) cck |= 0x80u;
     Write8(REG_CCK_CHECK, cck);
+    // Response rate set (REG_RRSR 0x0440): 5 GHz OFDM basic rates (6/12/24M = 0x150) vs 2.4 GHz (0x15D)
+    Write32Mask(0x0440, 0x000FFFFFu, channel > 14 ? 0x00000150u : 0x0000015Du);
 }
 
 void Rtw8822buDevice::SetChannelRf(uint8_t channel, uint8_t bw) {
@@ -1275,7 +1278,7 @@ bool Rtw8822buDevice::SetStationMode(const uint8_t bssid[6], const uint8_t ownMa
     if (linked) {
         bcn = uint8_t((bcn | 0x08u) & ~0x10u); // BIT_EN_BCN_FUNCTION=1, BIT_DIS_TSF_UDT=0
     } else {
-        bcn = uint8_t((bcn & ~0x08u) | 0x10u); // BIT_EN_BCN_FUNCTION=0, BIT_DIS_TSF_UDT=1
+        bcn = uint8_t(bcn | 0x08u | 0x10u);    // BIT_EN_BCN_FUNCTION=1 (match rtw88 STA init), BIT_DIS_TSF_UDT=1
     }
     Write8(REG_BCN_CTRL, bcn);
     return true;
@@ -1547,7 +1550,10 @@ bool Rtw8822buDevice::Open(const std::string& firmwareDir, std::string& error) {
     // Re-apply RCR, RX filters, and TX retry limit after kMacTable (which resets 0x0608..0x0609 to 0x220E)
     // Accept Mgmt (RXFLTMAP0=0xFFFF), PS-Poll/BAR Control (RXFLTMAP1=0x0480), Data (RXFLTMAP2=0xFFFF)
     Write16(0x042A, 0x3030u); // REG_RETRY_LIMIT: SRL=48, LRL=48 (standard AP retry budget for lossless streaming)
-    Write32(REG_RCR, 0xF4006A0Fu);
+    Write32(REG_SIFS, 0x10100E0Au); // Restore SIFS after kMacTable (5 GHz OFDM SIFS = 16 us)
+    // Linux rtw88 RCR: APP_FCS|APP_MIC|APP_ICV|APP_PHYSTS|VHT_DACK|PKTCTL_DLEN|HTC_LOC_CTRL|AB|AM|APM|AAP
+    // (Critically: NO BIT_TA_BCN (BIT 11) and NO BIT_CBSSID_BCN (BIT 7), which otherwise drop all AP beacons!)
+    Write32(REG_RCR, 0xF410400Fu);
     Write16(REG_RXFLTMAP0, 0xFFFF);
     Write16(REG_RXFLTMAP1, 0x0480);
     Write16(REG_RXFLTMAP2, 0xFFFF);

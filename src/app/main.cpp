@@ -28,6 +28,7 @@ void PrintHelp(const char* prog) {
         "  --data <dir>          Data folder (default: platform user data dir)\n"
         "  --adapter <hex-loc>   Select USB Wi-Fi adapter by locationId (0 = auto)\n"
         "  --list-adapters       List detected 5 GHz USB Wi-Fi adapters and exit\n"
+        "  --scan [ssid]         Scan 5 GHz channels with the USB Wi-Fi adapter and exit\n"
         "  --udp <host:port>     Connect to a Virtual Wii U over UDP instead of USB Wi-Fi\n"
         "  --headless [sec]      Run without GUI for [sec] seconds (default: until Ctrl+C)\n"
         "  --debug <switches>    Enable debug switches (comma-separated, e.g. pad.print,pad.wifi)\n"
@@ -40,6 +41,8 @@ void PrintHelp(const char* prog) {
 int main(int argc, char** argv) {
     std::string dataDir;
     bool listAdapters = false;
+    bool doScan = false;
+    std::string scanTarget;
     bool headless = false;
     int headlessSec = 0;
     bool overrideUsbLoc = false;
@@ -53,6 +56,9 @@ int main(int argc, char** argv) {
             return 0;
         } else if (arg == "--list-adapters") {
             listAdapters = true;
+        } else if (arg == "--scan") {
+            doScan = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') scanTarget = argv[++i];
         } else if (arg == "--data" && i + 1 < argc) {
             dataDir = argv[++i];
         } else if (arg == "--adapter" && i + 1 < argc) {
@@ -85,6 +91,24 @@ int main(int argc, char** argv) {
             std::printf("  - %s  VID:PID=%04x:%04x  driver=%s  location=0x%08x\n",
                         a.displayName.c_str(), a.vid, a.pid, a.driverName.c_str(), a.locationId);
         }
+        return 0;
+    }
+
+    if (doScan) {
+        std::string rerr;
+        if (!host::radio::UsbStaBridge::Instance().Start(cliUsbLoc, rerr)) {
+            std::fprintf(stderr, "Failed to open adapter: %s\n", rerr.c_str());
+            return 1;
+        }
+        const uint8_t mac[6] = { 0x00, 0x19, 0xFD, 0x12, 0x34, 0x56 };
+        auto nets = host::radio::UsbStaBridge::Instance().Scan(mac, {}, scanTarget);
+        std::printf("Scan complete: %zu Wii U network(s) found.\n", nets.size());
+        for (const auto& n : nets) {
+            std::printf("  SSID=\"%s\" BSSID=%02x:%02x:%02x:%02x:%02x:%02x ch=%u (%u MHz sec=%d) rssi=%d wsec=%u ies=%zu\n",
+                        n.ssid.c_str(), n.bssid[0], n.bssid[1], n.bssid[2], n.bssid[3], n.bssid[4], n.bssid[5],
+                        n.channel, n.bwMhz, int(n.secOffset), int(n.rssi), n.wsec, n.ies.size());
+        }
+        host::radio::UsbStaBridge::Instance().Stop();
         return 0;
     }
 
