@@ -325,35 +325,24 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black),
-            contentAlignment = Alignment.Center,
-        ) {
-            // Always full-height authentic 854x480 GamePad touchscreen surface (pure black in Standby/Off)
-            val acceptTouch = !showSetup && !showSheet
-            LaunchedEffect(acceptTouch) {
-                if (!acceptTouch) {
-                    inputState.clearTouchControls()
-                    inputState.releaseScreenTouch()
-                }
+        val acceptTouch = !showSetup && !showSheet
+        LaunchedEffect(acceptTouch) {
+            if (!acceptTouch) {
+                inputState.clearTouchControls()
+                inputState.releaseScreenTouch()
             }
+        }
+        GamePadViewport(
+            inputState = inputState,
+            showControls = touchControls,
+            opacity = opacity,
+            onOpenMenu = { showSheet = true },
+            onPressTv = { bridge.nativePressTv() },
+            onPressPower = { bridge.nativePressPower() },
+        ) { screenMod ->
             GamePadSurface(
                 acceptTouch = acceptTouch,
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .aspectRatio(854f / 480f),
-            )
-
-            // Keep overlay continuously mounted (zero disappear/rescale flicker behind modal sheets).
-            GamePadTouchOverlay(
-                inputState = inputState,
-                showControls = touchControls,
-                opacity = opacity,
-                onOpenMenu = { showSheet = true },
-                onPressTv = { bridge.nativePressTv() },
-                onPressPower = { bridge.nativePressPower() },
+                modifier = screenMod,
             )
         }
 

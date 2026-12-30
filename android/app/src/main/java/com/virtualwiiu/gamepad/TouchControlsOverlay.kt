@@ -1,5 +1,6 @@
 package com.virtualwiiu.gamepad
 
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -12,10 +13,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -71,10 +75,9 @@ private const val ABXY_MASK =
     GamePadButtons.A or GamePadButtons.B or GamePadButtons.X or GamePadButtons.Y
 
 /**
- * Cohesive Cemu/Dolphin-style translucent color palette derived from a single user opacity [0.15..1.0].
- * - Idle: subtle translucent dark fill + crisp uniform white stroke & glyph (readable on both bright
- *   white Wii U menus and dark scenes, while remaining genuinely see-through).
- * - Pressed: crisp inverted translucent white fill + dark glyph (instant, unmistakable feedback).
+ * Cohesive Cemu/Dolphin-style translucent vector palette driven by a single user opacity [0.15..1.0].
+ * - Idle: subtle translucent fill + crisp uniform white outline & glyph.
+ * - Pressed: clean white inversion with dark glyph.
  */
 private data class OverlayStyle(val alpha: Float) {
     val idleFill: Color get() = Color.Black.copy(alpha = (alpha * 0.42f).coerceIn(0.06f, 0.55f))
@@ -89,8 +92,15 @@ private data class OverlayStyle(val alpha: Float) {
     val activeInk: Color get() = Color(0xFF101318)
 }
 
+/**
+ * Full-screen layout container for the GamePad screen and optional on-screen controls:
+ * - When [showControls] is false: full-height 854x480 screen with a single quiet top-right Controls button.
+ * - When [showControls] is true: shrinks the 854x480 screen just enough so EVERY pixel of the
+ *   Wii U touchscreen (all 4 corners, top bar, and bottom dock) is 100% unobstructed and tappable,
+ *   while keeping the left/right control columns compact so the screen stays as large as possible.
+ */
 @Composable
-fun GamePadTouchOverlay(
+fun GamePadViewport(
     inputState: GamePadInputState,
     showControls: Boolean,
     onOpenMenu: () -> Unit,
@@ -98,198 +108,266 @@ fun GamePadTouchOverlay(
     onPressPower: () -> Unit,
     modifier: Modifier = Modifier,
     opacity: Float = 0.42f,
+    screenContent: @Composable (Modifier) -> Unit,
 ) {
     val style = remember(opacity) { OverlayStyle(opacity.coerceIn(0.15f, 1.0f)) }
     val density = LocalDensity.current
     val cutout = WindowInsets.displayCutout
     // Static hardware cutout clearance only — never reacts to transient status/nav bars or modal sheets,
-    // so controls never rescale or jump when opening the Controls sheet or swiping system bars.
-    val leftPad = with(density) { maxOf(cutout.getLeft(this, LayoutDirection.Ltr).toDp() + 8.dp, 16.dp) }
-    val rightPad = with(density) { maxOf(cutout.getRight(this, LayoutDirection.Ltr).toDp() + 8.dp, 16.dp) }
-    val topPad = with(density) { maxOf(cutout.getTop(this).toDp() + 8.dp, 12.dp) }
-    val bottomPad = with(density) { maxOf(cutout.getBottom(this).toDp() + 8.dp, 14.dp) }
+    // so controls and video never rescale or tween when opening the Controls sheet or swiping system bars.
+    val leftPad = with(density) { maxOf(cutout.getLeft(this, LayoutDirection.Ltr).toDp() + 6.dp, 14.dp) }
+    val rightPad = with(density) { maxOf(cutout.getRight(this, LayoutDirection.Ltr).toDp() + 6.dp, 14.dp) }
+    val topPad = with(density) { maxOf(cutout.getTop(this).toDp() + 6.dp, 10.dp) }
+    val bottomPad = with(density) { maxOf(cutout.getBottom(this).toDp() + 6.dp, 10.dp) }
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        BoxWithConstraints(
-            modifier
-                .fillMaxSize()
-                .padding(start = leftPad, end = rightPad, top = topPad, bottom = bottomPad),
-        ) {
-            if (!showControls) {
+        if (!showControls) {
+            Box(
+                modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center,
+            ) {
+                screenContent(
+                    Modifier
+                        .fillMaxHeight()
+                        .aspectRatio(854f / 480f),
+                )
                 OverlayButton(
                     label = "Controls",
                     width = 40.dp,
                     height = 32.dp,
                     shape = RoundedCornerShape(50),
                     style = style,
-                    modifier = Modifier.align(Alignment.TopEnd),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = topPad, end = rightPad),
                     onClick = onOpenMenu,
                 )
-                return@BoxWithConstraints
             }
+            return@CompositionLocalProvider
+        }
 
-            // Proportional unit capped cleanly for phones and tablets (inspired by Cemu Android)
-            val u = minOf(maxHeight / 336f, maxWidth / 640f, 1.25.dp)
-            val triggerW = u * 64f
-            val triggerH = u * 29f
-            val stickSize = u * 86f
-            val dpadSize = u * 108f
-            val abxySize = u * 112f
-            val smallW = u * 38f
-            val smallH = u * 26f
+        BoxWithConstraints(
+            modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .padding(start = leftPad, end = rightPad, top = topPad, bottom = bottomPad),
+        ) {
+            // Compact proportional unit so side columns stay slim (~106 dp on a typical phone)
+            // and the unobstructed 854x480 touchscreen gets maximum area.
+            val u = minOf(maxHeight / 340f, maxWidth / 640f, 1.25.dp)
+            val colW = u * 106f
+            val triggerW = u * 62f
+            val triggerH = u * 26f
+            val stickSize = u * 82f
+            val dpadSize = u * 100f
+            val abxySize = u * 102f
+            val bezelBtn = u * 28f
+            val homeSize = u * 30f
             val gap = u * 6f
+            val groupGap = u * 10f
 
-            // ---- BOTTOM-CENTER AUTHENTIC WII U BEZEL BAR (Controls · HOME · TV · Power) ----
             Row(
-                modifier = Modifier.align(Alignment.BottomCenter),
-                horizontalArrangement = Arrangement.spacedBy(gap),
+                modifier = Modifier.fillMaxSize(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                OverlayButton(
-                    label = "Controls",
-                    width = smallW,
-                    height = smallH,
-                    shape = RoundedCornerShape(50),
-                    style = style,
-                    onClick = onOpenMenu,
-                )
-                OverlayButton(
-                    label = "HOME",
-                    width = u * 48f,
-                    height = smallH,
-                    shape = RoundedCornerShape(50),
-                    style = style,
-                    onChange = { inputState.setTouchButton(GamePadButtons.HOME, it) },
-                )
-                OverlayButton(
-                    label = "TV",
-                    width = smallW,
-                    height = smallH,
-                    shape = RoundedCornerShape(50),
-                    style = style,
-                    onClick = onPressTv,
-                )
-                OverlayButton(
-                    label = "Power",
-                    width = smallW,
-                    height = smallH,
-                    shape = RoundedCornerShape(50),
-                    style = style,
-                    onClick = onPressPower,
-                )
-            }
-
-            // ---- LEFT SIDE (L/ZL stacked -> Left Stick [double-tap=L3] -> Cross D-Pad + Minus) ----
-            Column(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .fillMaxHeight(),
-                horizontalAlignment = Alignment.Start,
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                // Stacked L above ZL (keeps narrow footprint inside outer pillarbox)
-                Column(verticalArrangement = Arrangement.spacedBy(gap)) {
-                    OverlayButton(
-                        label = "L",
-                        width = triggerW,
-                        height = triggerH,
-                        shape = RoundedCornerShape(8.dp),
-                        style = style,
-                        onChange = { inputState.setTouchButton(GamePadButtons.L, it) },
-                    )
-                    OverlayButton(
-                        label = "ZL",
-                        width = triggerW,
-                        height = triggerH,
-                        shape = RoundedCornerShape(8.dp),
-                        style = style,
-                        onChange = { inputState.setTouchButton(GamePadButtons.ZL, it) },
-                    )
-                }
-
-                AnalogStickPad(
-                    size = stickSize,
-                    style = style,
-                    modifier = Modifier.padding(start = u * 6f),
-                    onMove = { x, y -> inputState.setTouchLeftStick(x, y) },
-                    onClickChange = inputState::setTouchL3,
-                )
-
-                Row(
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(gap),
+                // ---- LEFT COLUMN: Compact upper-aligned L/ZL -> Left Stick -> Cross D-Pad ----
+                Column(
+                    modifier = Modifier
+                        .width(colW)
+                        .fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Top,
                 ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(u * 5f),
+                    ) {
+                        OverlayButton(
+                            label = "L",
+                            width = triggerW,
+                            height = triggerH,
+                            shape = RoundedCornerShape(8.dp),
+                            style = style,
+                            onChange = { inputState.setTouchButton(GamePadButtons.L, it) },
+                        )
+                        OverlayButton(
+                            label = "ZL",
+                            width = triggerW,
+                            height = triggerH,
+                            shape = RoundedCornerShape(8.dp),
+                            style = style,
+                            onChange = { inputState.setTouchButton(GamePadButtons.ZL, it) },
+                        )
+                    }
+
+                    Spacer(Modifier.height(groupGap))
+
+                    AnalogStickPad(
+                        size = stickSize,
+                        style = style,
+                        onMove = { x, y -> inputState.setTouchLeftStick(x, y) },
+                        onClickChange = inputState::setTouchL3,
+                    )
+
+                    Spacer(Modifier.height(groupGap))
+
                     UnifiedDPad(
                         size = dpadSize,
                         style = style,
                         onMaskChange = { inputState.setTouchButtonGroup(DPAD_MASK, it) },
                     )
-                    OverlayButton(
-                        label = "−",
-                        width = smallW,
-                        height = smallH,
-                        shape = RoundedCornerShape(50),
-                        style = style,
-                        modifier = Modifier.padding(bottom = u * 2f),
-                        onChange = { inputState.setTouchButton(GamePadButtons.MINUS, it) },
-                    )
-                }
-            }
-
-            // ---- RIGHT SIDE (R/ZR stacked -> Right Stick [double-tap=R3] -> Plus + ABXY) ----
-            Column(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .fillMaxHeight(),
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                // Stacked R above ZR (stays in right pillarbox, never covers Wii U swap-screen button)
-                Column(verticalArrangement = Arrangement.spacedBy(gap)) {
-                    OverlayButton(
-                        label = "R",
-                        width = triggerW,
-                        height = triggerH,
-                        shape = RoundedCornerShape(8.dp),
-                        style = style,
-                        onChange = { inputState.setTouchButton(GamePadButtons.R, it) },
-                    )
-                    OverlayButton(
-                        label = "ZR",
-                        width = triggerW,
-                        height = triggerH,
-                        shape = RoundedCornerShape(8.dp),
-                        style = style,
-                        onChange = { inputState.setTouchButton(GamePadButtons.ZR, it) },
-                    )
                 }
 
-                AnalogStickPad(
-                    size = stickSize,
-                    style = style,
-                    modifier = Modifier.padding(end = u * 6f),
-                    onMove = { x, y -> inputState.setTouchRightStick(x, y) },
-                    onClickChange = inputState::setTouchR3,
-                )
-
-                Row(
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(gap),
+                // ---- CENTER: 100% Unobstructed 854x480 Screen + Authentic Wii U Bottom Bezel ----
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(horizontal = u * 6f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    OverlayButton(
-                        label = "+",
-                        width = smallW,
-                        height = smallH,
-                        shape = RoundedCornerShape(50),
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .aspectRatio(854f / 480f, matchHeightConstraintsFirst = false)
+                                .background(Color.Black),
+                        ) {
+                            screenContent(Modifier.fillMaxSize())
+                        }
+                    }
+
+                    Spacer(Modifier.height(u * 6f))
+
+                    // Authentic Wii U GamePad bottom bezel:
+                    // Left: Controls (circle) · Center: HOME (circle) · Right: TV (rounded square) + Power (circle)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(homeSize),
+                    ) {
+                        OverlayButton(
+                            label = "Controls",
+                            width = bezelBtn,
+                            height = bezelBtn,
+                            shape = CircleShape,
+                            style = style,
+                            modifier = Modifier.align(Alignment.CenterStart),
+                            onClick = onOpenMenu,
+                        )
+
+                        OverlayButton(
+                            label = "HOME",
+                            width = homeSize,
+                            height = homeSize,
+                            shape = CircleShape,
+                            style = style,
+                            modifier = Modifier.align(Alignment.Center),
+                            onChange = { inputState.setTouchButton(GamePadButtons.HOME, it) },
+                        )
+
+                        Row(
+                            modifier = Modifier.align(Alignment.CenterEnd),
+                            horizontalArrangement = Arrangement.spacedBy(u * 8f),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OverlayButton(
+                                label = "TV",
+                                width = u * 30f,
+                                height = u * 24f,
+                                shape = RoundedCornerShape(5.dp),
+                                style = style,
+                                onClick = onPressTv,
+                            )
+                            OverlayButton(
+                                label = "Power",
+                                width = bezelBtn,
+                                height = bezelBtn,
+                                shape = CircleShape,
+                                style = style,
+                                onClick = onPressPower,
+                            )
+                        }
+                    }
+                }
+
+                // ---- RIGHT COLUMN: Compact upper-aligned R/ZR -> Right Stick -> ABXY -> + / - ----
+                Column(
+                    modifier = Modifier
+                        .width(colW)
+                        .fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Top,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(u * 5f),
+                    ) {
+                        OverlayButton(
+                            label = "R",
+                            width = triggerW,
+                            height = triggerH,
+                            shape = RoundedCornerShape(8.dp),
+                            style = style,
+                            onChange = { inputState.setTouchButton(GamePadButtons.R, it) },
+                        )
+                        OverlayButton(
+                            label = "ZR",
+                            width = triggerW,
+                            height = triggerH,
+                            shape = RoundedCornerShape(8.dp),
+                            style = style,
+                            onChange = { inputState.setTouchButton(GamePadButtons.ZR, it) },
+                        )
+                    }
+
+                    Spacer(Modifier.height(groupGap))
+
+                    AnalogStickPad(
+                        size = stickSize,
                         style = style,
-                        modifier = Modifier.padding(bottom = u * 2f),
-                        onChange = { inputState.setTouchButton(GamePadButtons.PLUS, it) },
+                        onMove = { x, y -> inputState.setTouchRightStick(x, y) },
+                        onClickChange = inputState::setTouchR3,
                     )
+
+                    Spacer(Modifier.height(groupGap))
+
                     AbxyDiamondPad(
                         size = abxySize,
                         style = style,
                         onMaskChange = { inputState.setTouchButtonGroup(ABXY_MASK, it) },
                     )
+
+                    Spacer(Modifier.height(u * 8f))
+
+                    // Authentic Wii U GamePad placement: + and - tucked cleanly right below ABXY
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(u * 10f),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OverlayButton(
+                            label = "−",
+                            width = u * 28f,
+                            height = u * 28f,
+                            shape = CircleShape,
+                            style = style,
+                            onChange = { inputState.setTouchButton(GamePadButtons.MINUS, it) },
+                        )
+                        OverlayButton(
+                            label = "+",
+                            width = u * 28f,
+                            height = u * 28f,
+                            shape = CircleShape,
+                            style = style,
+                            onChange = { inputState.setTouchButton(GamePadButtons.PLUS, it) },
+                        )
+                    }
                 }
             }
         }
@@ -428,7 +506,7 @@ private fun AnalogStickPad(
                 if (owner == null) {
                     owner = finger.id.value
                     origin = point
-                    val now = android.os.SystemClock.uptimeMillis()
+                    val now = SystemClock.uptimeMillis()
                     if (now - lastTapMs <= 260L) {
                         stickClicked = true
                         onClickChange(true)
@@ -448,7 +526,6 @@ private fun AnalogStickPad(
         val r = this.size.minDimension * 0.48f
         val strokePx = 1.35.dp.toPx()
 
-        // Cemu-style neutral translucent outer track
         drawCircle(style.trackFill, r)
         drawCircle(if (active) style.activeStroke else style.trackStroke, r, style = Stroke(strokePx))
 
@@ -457,10 +534,8 @@ private fun AnalogStickPad(
         val cap = center + travel * (r * fraction * 0.50f / maxOf(0.50f, travel.getDistance()))
         val capR = r * 0.54f
 
-        // Cemu-style matching thumbstick cap (inverts to bright white when active)
         drawCircle(if (active) style.activeFill else style.idleFill, capR, cap)
         drawCircle(if (active) style.activeStroke else style.idleStroke, capR, cap, style = Stroke(strokePx))
-        // Subtle inner thumb dish ring
         drawCircle(
             if (active) style.activeInk.copy(alpha = 0.25f) else style.trackStroke,
             capR * 0.62f,
@@ -522,7 +597,6 @@ private fun UnifiedDPad(
         val rgt = w - pad
         val strokePx = 1.35.dp.toPx()
 
-        // Single continuous 12-edge Nintendo cross path (zero double-blended seams)
         val cross = Path().apply {
             moveTo(vL + r, top)
             lineTo(vR - r, top)
@@ -550,7 +624,6 @@ private fun UnifiedDPad(
         drawPath(cross, color = style.idleFill)
         drawPath(cross, color = style.idleStroke, style = Stroke(width = strokePx))
 
-        // Active arm highlight (crisp Cemu white inversion)
         val corner = CornerRadius(r, r)
         val armLen = hT - top
         fun drawArmHighlight(tl: Offset, sz: Size) {
@@ -561,7 +634,7 @@ private fun UnifiedDPad(
         if ((activeMask and GamePadButtons.LEFT) != 0) drawArmHighlight(Offset(lft, hT), Size(vL - lft, arm))
         if ((activeMask and GamePadButtons.RIGHT) != 0) drawArmHighlight(Offset(vR, hT), Size(rgt - vR, arm))
 
-        // Classic Nintendo D-Pad subtle embossed directional ticks, generously inset from outer edges
+        // Classic Nintendo D-Pad subtle directional ticks, generously inset from outer edges
         val cx = w / 2f
         val cy = h / 2f
         val tickStart = min(w, h) * 0.23f
