@@ -277,6 +277,11 @@ int main() {
         CHECK(sta.Join(staMac, cfg.ssid, pmkHex, joinedBssid, &joinedCh) == 0);
         CHECK(sta.IsLinked());
         CHECK(joinedCh == nextCh);
+        // Wait for async LoopbackRadio delivery of EAPOL M4 so SoftAp finishes installing PTK
+        for (int wait = 0; wait < 40 && !apSawJoin.load(); wait++) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        CHECK(apSawJoin.load());
 
         // Verify encrypted traffic works on the new session
         {
