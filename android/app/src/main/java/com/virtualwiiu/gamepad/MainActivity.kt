@@ -1,7 +1,6 @@
 package com.virtualwiiu.gamepad
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -23,31 +22,25 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
@@ -76,10 +69,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlin.math.roundToInt
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -102,6 +97,7 @@ class MainActivity : ComponentActivity() {
     private val showSheetState = mutableStateOf(false)
     private val showSetupState = mutableStateOf(false)
     private val motionEnabledState = mutableStateOf(true)
+    private val opacityState = mutableFloatStateOf(.42f)
     private val touchControlsState = mutableStateOf(true)
     private val volumeState = mutableFloatStateOf(1f)
 
@@ -132,6 +128,7 @@ class MainActivity : ComponentActivity() {
         frontCamera = FrontCameraController(this, bridge)
         val prefs = getSharedPreferences("vwug_prefs", MODE_PRIVATE)
         motionEnabledState.value = prefs.getBoolean("motion_enabled", true)
+        opacityState.floatValue = prefs.getFloat("touch_opacity", .42f).coerceIn(.15f, 1f)
         touchControlsState.value = prefs.getBoolean("touch_controls", true)
         hostSensors.motionEnabled = motionEnabledState.value
         usbWifi = UsbWifiController(this, bridge, fwDir) {
@@ -195,6 +192,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        inputState.clearTouchControls()
+        inputState.releaseScreenTouch()
         bridge.onActivityPause()
         hostSensors.stop()
         frontCamera.stop()
@@ -277,6 +276,7 @@ class MainActivity : ComponentActivity() {
         var showSheet by showSheetState
         var showSetup by showSetupState
         var motionEnabled by motionEnabledState
+        var opacity by opacityState
         var touchControls by touchControlsState
         var volume by volumeState
 
@@ -332,34 +332,29 @@ class MainActivity : ComponentActivity() {
             contentAlignment = Alignment.Center,
         ) {
             // Always full-height authentic 854x480 GamePad touchscreen surface (pure black in Standby/Off)
+            val acceptTouch = !showSetup && !showSheet
+            LaunchedEffect(acceptTouch) {
+                if (!acceptTouch) {
+                    inputState.clearTouchControls()
+                    inputState.releaseScreenTouch()
+                }
+            }
             GamePadSurface(
+                acceptTouch = acceptTouch,
                 modifier = Modifier
                     .fillMaxHeight()
                     .aspectRatio(854f / 480f),
             )
 
-            if (touchControls) {
-                GamePadTouchOverlay(
-                    inputState = inputState,
-                    onOpenMenu = { showSheet = true },
-                    onPressTv = { bridge.nativePressTv() },
-                )
-            } else {
-                // Quiet Material 3 menu button tucked safely inside the right margin
-                IconButton(
-                    onClick = { showSheet = true },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .windowInsetsPadding(WindowInsets.safeDrawing)
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
-                    colors = IconButtonDefaults.iconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    ),
-                ) {
-                    Icon(Icons.Rounded.Tune, contentDescription = "Controls")
-                }
-            }
+            // Keep overlay continuously mounted (zero disappear/rescale flicker behind modal sheets).
+            GamePadTouchOverlay(
+                inputState = inputState,
+                showControls = touchControls,
+                opacity = opacity,
+                onOpenMenu = { showSheet = true },
+                onPressTv = { bridge.nativePressTv() },
+                onPressPower = { bridge.nativePressPower() },
+            )
         }
 
         if (showSheet) {
@@ -512,6 +507,24 @@ class MainActivity : ComponentActivity() {
                         },
                     )
 
+                    if (touchControls) {
+                        ListItem(
+                            colors = transparentItem,
+                            headlineContent = { Text("Opacity") },
+                            trailingContent = { Text("${(opacity * 100).roundToInt()}%") },
+                            supportingContent = {
+                                Slider(
+                                    value = opacity,
+                                    valueRange = .15f..1f,
+                                    onValueChange = { opacity = it },
+                                    onValueChangeFinished = {
+                                        getSharedPreferences("vwug_prefs", MODE_PRIVATE).edit()
+                                            .putFloat("touch_opacity", opacity).apply()
+                                    },
+                                )
+                            },
+                        )
+                    }
                     HorizontalDivider()
                     ListItem(
                         colors = transparentItem,
@@ -543,46 +556,58 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    @SuppressLint("ClickableViewAccessibility")
     @Composable
-    private fun GamePadSurface(modifier: Modifier) {
-        AndroidView(
-            modifier = modifier,
-            factory = { ctx ->
-                SurfaceView(ctx).apply {
-                    holder.addCallback(object : SurfaceHolder.Callback {
-                        override fun surfaceCreated(h: SurfaceHolder) {
-                            applyPreferredSurfaceRate(h.surface)
-                            bridge.nativeSetSurface(h.surface)
-                        }
-                        override fun surfaceChanged(h: SurfaceHolder, format: Int, w: Int, hgt: Int) {
-                            applyPreferredSurfaceRate(h.surface)
-                            bridge.nativeSetSurface(h.surface)
-                        }
-                        override fun surfaceDestroyed(h: SurfaceHolder) {
-                            bridge.nativeSetSurface(null)
-                        }
-                    })
-                    setOnTouchListener { v, ev ->
-                        val w = v.width.coerceAtLeast(1)
-                        val h = v.height.coerceAtLeast(1)
-                        val x = ((ev.x / w) * 854f).toInt().coerceIn(0, 853)
-                        val y = ((ev.y / h) * 480f).toInt().coerceIn(0, 479)
-                        when (ev.actionMasked) {
-                            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
-                                inputState.setScreenTouch(true, x, y)
-                                true
+    private fun GamePadSurface(modifier: Modifier, acceptTouch: Boolean) {
+        Box(modifier) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    SurfaceView(ctx).apply {
+                        holder.addCallback(object : SurfaceHolder.Callback {
+                            override fun surfaceCreated(h: SurfaceHolder) {
+                                applyPreferredSurfaceRate(h.surface)
+                                bridge.nativeSetSurface(h.surface)
                             }
-                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                                inputState.setScreenTouch(false, x, y)
-                                true
+                            override fun surfaceChanged(h: SurfaceHolder, format: Int, w: Int, hgt: Int) {
+                                applyPreferredSurfaceRate(h.surface)
+                                bridge.nativeSetSurface(h.surface)
                             }
-                            else -> false
-                        }
+                            override fun surfaceDestroyed(h: SurfaceHolder) {
+                                bridge.nativeSetSurface(null)
+                            }
+                        })
                     }
-                }
-            },
-        )
+                },
+            )
+            // Compose hit-tests each down independently, including when a control is held.
+            if (acceptTouch) {
+                Box(Modifier.fillMaxSize().pointerInput(inputState) {
+                    try {
+                        awaitPointerEventScope {
+                            var owner: Long? = null
+                            while (true) {
+                                for (change in awaitPointerEvent().changes) {
+                                    if (owner == null && change.pressed && !change.previousPressed) {
+                                        owner = change.id.value
+                                    }
+                                    if (owner != change.id.value) continue
+                                    val point = change.position
+                                    inputState.setScreenTouch(
+                                        change.pressed,
+                                        (point.x * 854 / size.width).toInt(),
+                                        (point.y * 480 / size.height).toInt(),
+                                    )
+                                    if (!change.pressed) owner = null
+                                    change.consume()
+                                }
+                            }
+                        }
+                    } finally {
+                        inputState.releaseScreenTouch()
+                    }
+                })
+            }
+        }
     }
 
     @OptIn(ExperimentalMaterial3Api::class)

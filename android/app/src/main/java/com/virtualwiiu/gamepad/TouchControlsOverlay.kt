@@ -1,34 +1,36 @@
 package com.virtualwiiu.gamepad
 
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -37,32 +39,31 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import kotlin.math.PI
-import kotlin.math.atan2
-import kotlin.math.hypot
+import kotlin.math.abs
 import kotlin.math.min
-
-// Frosted translucent overlay palette: readable on both bright game scenes and black standby screens
-private val GlassWell = Color(0x38000000)       // ~22% dark tint
-private val GlassCap = Color(0x5212151C)        // ~32% dark frosted cap
-private val GlassBorder = Color(0x48FFFFFF)     // ~28% crisp hairline rim
-private val GlassLabel = Color(0xCCFFFFFF)      // ~80% white label
-private val GlassLabelMuted = Color(0xA6FFFFFF) // ~65% secondary label
-private val AccentCyan = Color(0xE600B4F0)
-private val AccentCyanFill = Color(0x73009AC7)
 
 private const val DPAD_MASK =
     GamePadButtons.UP or GamePadButtons.DOWN or GamePadButtons.LEFT or GamePadButtons.RIGHT
@@ -70,486 +71,439 @@ private const val ABXY_MASK =
     GamePadButtons.A or GamePadButtons.B or GamePadButtons.X or GamePadButtons.Y
 
 /**
- * Translucent Wii U GamePad on-screen controls floating cleanly over the full-height video.
- * Respects Android WindowInsets.safeDrawing + generous rounded-corner margins on all devices,
- * and leaves the entire center touchscreen completely open for direct touch pass-through.
- *
- * Authentic Wii U GamePad layout:
- * - Left:  ZL / L shoulders -> Left Analog Stick (upper) -> Seamless Cross D-Pad (lower) + L3
- * - Right: R / ZR shoulders -> Right Analog Stick (upper) -> Rollable ABXY Diamond (lower) + - / + / R3
- * - Bottom center: quiet Menu, HOME, and TV bezel buttons
+ * Cohesive Cemu/Dolphin-style translucent color palette derived from a single user opacity [0.15..1.0].
+ * - Idle: subtle translucent dark fill + crisp uniform white stroke & glyph (readable on both bright
+ *   white Wii U menus and dark scenes, while remaining genuinely see-through).
+ * - Pressed: crisp inverted translucent white fill + dark glyph (instant, unmistakable feedback).
  */
+private data class OverlayStyle(val alpha: Float) {
+    val idleFill: Color get() = Color.Black.copy(alpha = (alpha * 0.42f).coerceIn(0.06f, 0.55f))
+    val idleStroke: Color get() = Color.White.copy(alpha = (alpha * 1.15f).coerceIn(0.18f, 0.90f))
+    val idleInk: Color get() = Color.White.copy(alpha = (alpha * 1.45f).coerceIn(0.28f, 0.95f))
+
+    val trackFill: Color get() = Color(0xFF808080).copy(alpha = (alpha * 0.24f).coerceIn(0.04f, 0.30f))
+    val trackStroke: Color get() = Color.White.copy(alpha = (alpha * 0.85f).coerceIn(0.14f, 0.72f))
+
+    val activeFill: Color get() = Color.White.copy(alpha = (alpha * 1.45f).coerceIn(0.35f, 0.85f))
+    val activeStroke: Color get() = Color.White.copy(alpha = (alpha * 1.75f).coerceIn(0.55f, 0.98f))
+    val activeInk: Color get() = Color(0xFF101318)
+}
+
 @Composable
 fun GamePadTouchOverlay(
     inputState: GamePadInputState,
+    showControls: Boolean,
     onOpenMenu: () -> Unit,
     onPressTv: () -> Unit,
+    onPressPower: () -> Unit,
     modifier: Modifier = Modifier,
+    opacity: Float = 0.42f,
 ) {
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            // Extra margin beyond system cutouts to stay comfortably clear of curved OLED corners
-            // and gesture navigation edges on any Android phone or tablet.
-            .padding(horizontal = 24.dp, vertical = 16.dp),
-    ) {
-        val h = maxHeight
-        val stickSize = (h.value * 0.30f).coerceIn(82f, 108f).dp
-        val padSize = (h.value * 0.32f).coerceIn(90f, 116f).dp
-        val shoulderWidth = (stickSize.value * 0.56f).coerceIn(48f, 62f).dp
+    val style = remember(opacity) { OverlayStyle(opacity.coerceIn(0.15f, 1.0f)) }
+    val density = LocalDensity.current
+    val cutout = WindowInsets.displayCutout
+    // Static hardware cutout clearance only — never reacts to transient status/nav bars or modal sheets,
+    // so controls never rescale or jump when opening the Controls sheet or swiping system bars.
+    val leftPad = with(density) { maxOf(cutout.getLeft(this, LayoutDirection.Ltr).toDp() + 8.dp, 16.dp) }
+    val rightPad = with(density) { maxOf(cutout.getRight(this, LayoutDirection.Ltr).toDp() + 8.dp, 16.dp) }
+    val topPad = with(density) { maxOf(cutout.getTop(this).toDp() + 8.dp, 12.dp) }
+    val bottomPad = with(density) { maxOf(cutout.getBottom(this).toDp() + 8.dp, 14.dp) }
 
-        // ---- LEFT CLUSTER: ZL / L -> Left Analog Stick -> Cross D-Pad + L3 ----
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .fillMaxHeight(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        BoxWithConstraints(
+            modifier
+                .fillMaxSize()
+                .padding(start = leftPad, end = rightPad, top = topPad, bottom = bottomPad),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ShoulderTrigger(
-                    label = "ZL",
-                    width = shoulderWidth,
-                    onChange = { inputState.setTouchButton(GamePadButtons.ZL, it) },
+            if (!showControls) {
+                OverlayButton(
+                    label = "Controls",
+                    width = 40.dp,
+                    height = 32.dp,
+                    shape = RoundedCornerShape(50),
+                    style = style,
+                    modifier = Modifier.align(Alignment.TopEnd),
+                    onClick = onOpenMenu,
                 )
-                ShoulderTrigger(
-                    label = "L",
-                    width = shoulderWidth,
-                    onChange = { inputState.setTouchButton(GamePadButtons.L, it) },
-                )
+                return@BoxWithConstraints
             }
 
-            AnalogStickPad(
-                size = stickSize,
-                onMove = { x, y -> inputState.setTouchLeftStick(x, y) },
-            )
+            // Proportional unit capped cleanly for phones and tablets (inspired by Cemu Android)
+            val u = minOf(maxHeight / 336f, maxWidth / 640f, 1.25.dp)
+            val triggerW = u * 64f
+            val triggerH = u * 29f
+            val stickSize = u * 86f
+            val dpadSize = u * 108f
+            val abxySize = u * 112f
+            val smallW = u * 38f
+            val smallH = u * 26f
+            val gap = u * 6f
 
-            UnifiedDPad(
-                size = padSize,
-                onMaskChange = { mask -> inputState.setTouchButtonGroup(DPAD_MASK, mask) },
-            )
-
-            SmallPillButton(
-                label = "L3",
-                width = 46.dp,
-                onChange = { inputState.setTouchL3(it) },
-            )
-        }
-
-        // ---- RIGHT CLUSTER: R / ZR -> Right Analog Stick -> ABXY Diamond + - / + / R3 ----
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .fillMaxHeight(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ShoulderTrigger(
-                    label = "R",
-                    width = shoulderWidth,
-                    onChange = { inputState.setTouchButton(GamePadButtons.R, it) },
-                )
-                ShoulderTrigger(
-                    label = "ZR",
-                    width = shoulderWidth,
-                    onChange = { inputState.setTouchButton(GamePadButtons.ZR, it) },
-                )
-            }
-
-            AnalogStickPad(
-                size = stickSize,
-                onMove = { x, y -> inputState.setTouchRightStick(x, y) },
-            )
-
-            AbxyDiamondPad(
-                size = padSize,
-                onMaskChange = { mask -> inputState.setTouchButtonGroup(ABXY_MASK, mask) },
-            )
-
+            // ---- BOTTOM-CENTER AUTHENTIC WII U BEZEL BAR (Controls · HOME · TV · Power) ----
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.align(Alignment.BottomCenter),
+                horizontalArrangement = Arrangement.spacedBy(gap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SmallPillButton(
-                    label = "−",
-                    width = 36.dp,
-                    onChange = { inputState.setTouchButton(GamePadButtons.MINUS, it) },
+                OverlayButton(
+                    label = "Controls",
+                    width = smallW,
+                    height = smallH,
+                    shape = RoundedCornerShape(50),
+                    style = style,
+                    onClick = onOpenMenu,
                 )
-                SmallPillButton(
-                    label = "+",
-                    width = 36.dp,
-                    onChange = { inputState.setTouchButton(GamePadButtons.PLUS, it) },
+                OverlayButton(
+                    label = "HOME",
+                    width = u * 48f,
+                    height = smallH,
+                    shape = RoundedCornerShape(50),
+                    style = style,
+                    onChange = { inputState.setTouchButton(GamePadButtons.HOME, it) },
                 )
-                SmallPillButton(
-                    label = "R3",
-                    width = 40.dp,
-                    onChange = { inputState.setTouchR3(it) },
+                OverlayButton(
+                    label = "TV",
+                    width = smallW,
+                    height = smallH,
+                    shape = RoundedCornerShape(50),
+                    style = style,
+                    onClick = onPressTv,
                 )
+                OverlayButton(
+                    label = "Power",
+                    width = smallW,
+                    height = smallH,
+                    shape = RoundedCornerShape(50),
+                    style = style,
+                    onClick = onPressPower,
+                )
+            }
+
+            // ---- LEFT SIDE (L/ZL stacked -> Left Stick [double-tap=L3] -> Cross D-Pad + Minus) ----
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight(),
+                horizontalAlignment = Alignment.Start,
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                // Stacked L above ZL (keeps narrow footprint inside outer pillarbox)
+                Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                    OverlayButton(
+                        label = "L",
+                        width = triggerW,
+                        height = triggerH,
+                        shape = RoundedCornerShape(8.dp),
+                        style = style,
+                        onChange = { inputState.setTouchButton(GamePadButtons.L, it) },
+                    )
+                    OverlayButton(
+                        label = "ZL",
+                        width = triggerW,
+                        height = triggerH,
+                        shape = RoundedCornerShape(8.dp),
+                        style = style,
+                        onChange = { inputState.setTouchButton(GamePadButtons.ZL, it) },
+                    )
+                }
+
+                AnalogStickPad(
+                    size = stickSize,
+                    style = style,
+                    modifier = Modifier.padding(start = u * 6f),
+                    onMove = { x, y -> inputState.setTouchLeftStick(x, y) },
+                    onClickChange = inputState::setTouchL3,
+                )
+
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    UnifiedDPad(
+                        size = dpadSize,
+                        style = style,
+                        onMaskChange = { inputState.setTouchButtonGroup(DPAD_MASK, it) },
+                    )
+                    OverlayButton(
+                        label = "−",
+                        width = smallW,
+                        height = smallH,
+                        shape = RoundedCornerShape(50),
+                        style = style,
+                        modifier = Modifier.padding(bottom = u * 2f),
+                        onChange = { inputState.setTouchButton(GamePadButtons.MINUS, it) },
+                    )
+                }
+            }
+
+            // ---- RIGHT SIDE (R/ZR stacked -> Right Stick [double-tap=R3] -> Plus + ABXY) ----
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight(),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                // Stacked R above ZR (stays in right pillarbox, never covers Wii U swap-screen button)
+                Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                    OverlayButton(
+                        label = "R",
+                        width = triggerW,
+                        height = triggerH,
+                        shape = RoundedCornerShape(8.dp),
+                        style = style,
+                        onChange = { inputState.setTouchButton(GamePadButtons.R, it) },
+                    )
+                    OverlayButton(
+                        label = "ZR",
+                        width = triggerW,
+                        height = triggerH,
+                        shape = RoundedCornerShape(8.dp),
+                        style = style,
+                        onChange = { inputState.setTouchButton(GamePadButtons.ZR, it) },
+                    )
+                }
+
+                AnalogStickPad(
+                    size = stickSize,
+                    style = style,
+                    modifier = Modifier.padding(end = u * 6f),
+                    onMove = { x, y -> inputState.setTouchRightStick(x, y) },
+                    onClickChange = inputState::setTouchR3,
+                )
+
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    OverlayButton(
+                        label = "+",
+                        width = smallW,
+                        height = smallH,
+                        shape = RoundedCornerShape(50),
+                        style = style,
+                        modifier = Modifier.padding(bottom = u * 2f),
+                        onChange = { inputState.setTouchButton(GamePadButtons.PLUS, it) },
+                    )
+                    AbxyDiamondPad(
+                        size = abxySize,
+                        style = style,
+                        onMaskChange = { inputState.setTouchButtonGroup(ABXY_MASK, it) },
+                    )
+                }
             }
         }
+    }
+}
 
-        // ---- BOTTOM CENTER: Authentic Wii U GamePad bezel controls (Menu · HOME · TV) ----
-        Row(
-            modifier = Modifier.align(Alignment.BottomCenter),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            BezelActionButton(onClick = onOpenMenu) {
-                Icon(
-                    Icons.Rounded.Tune,
-                    contentDescription = "Controls",
-                    tint = GlassLabelMuted,
-                    modifier = Modifier.size(17.dp),
-                )
+private fun Modifier.contacts(
+    key: Any,
+    onRelease: () -> Unit,
+    onEvent: (IntSize, List<PointerInputChange>) -> Unit,
+) = pointerInput(key) {
+    try {
+        awaitPointerEventScope {
+            while (true) {
+                val changes = awaitPointerEvent().changes
+                onEvent(size, changes)
+                changes.forEach { it.consume() }
             }
+        }
+    } finally {
+        onRelease()
+    }
+}
 
-            HomeBezelButton(
-                onChange = { inputState.setTouchButton(GamePadButtons.HOME, it) },
+@Composable
+private fun OverlayButton(
+    label: String,
+    width: Dp,
+    height: Dp,
+    shape: RoundedCornerShape,
+    style: OverlayStyle,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    onChange: (Boolean) -> Unit = {},
+) {
+    val view = LocalView.current
+    var pressed by remember { mutableStateOf(false) }
+    fun update(down: Boolean) {
+        if (pressed == down) return
+        pressed = down
+        onChange(down)
+        if (down) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+    }
+    Box(
+        modifier
+            .size(width, height)
+            .scale(if (pressed) 0.95f else 1f)
+            .clip(shape)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                if (onClick != null) onClick {
+                    onClick.invoke()
+                    true
+                }
+            }
+            .contacts(label, { update(false) }) { bounds, changes ->
+                val held = changes.any { it.pressed }
+                if (pressed && !held && changes.any {
+                        !it.isConsumed && it.previousPressed &&
+                            it.position.x in 0f..bounds.width.toFloat() &&
+                            it.position.y in 0f..bounds.height.toFloat()
+                    }
+                ) onClick?.invoke()
+                update(held)
+            }
+            .background(if (pressed) style.activeFill else style.idleFill)
+            .border(1.35.dp, if (pressed) style.activeStroke else style.idleStroke, shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        val ink = if (pressed) style.activeInk else style.idleInk
+        if (label == "Controls" || label == "HOME" || label == "Power") {
+            val icon = when (label) {
+                "HOME" -> Icons.Rounded.Home
+                "Power" -> Icons.Rounded.PowerSettingsNew
+                else -> Icons.Rounded.Tune
+            }
+            Icon(
+                icon,
+                contentDescription = label,
+                tint = ink,
+                modifier = Modifier.size(height * 0.60f),
             )
-
-            BezelActionButton(onClick = onPressTv) {
-                Text(
-                    "TV",
-                    color = GlassLabelMuted,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.6.sp,
-                )
-            }
+        } else {
+            val font = height * (if (label == "+" || label == "−") 0.62f else 0.44f)
+            Text(
+                label,
+                color = ink,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = with(LocalDensity.current) { font.toSp() },
+                maxLines = 1,
+            )
         }
     }
 }
 
-@Composable
-private fun ShoulderTrigger(
-    label: String,
-    width: Dp,
-    onChange: (Boolean) -> Unit,
-) {
-    val view = LocalView.current
-    var pressed by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(12.dp)
-    Box(
-        modifier = Modifier
-            .width(width)
-            .height(32.dp)
-            .clip(shape)
-            .background(if (pressed) AccentCyanFill else GlassCap)
-            .border(1.dp, if (pressed) AccentCyan else GlassBorder, shape)
-            .pointerInput(label) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    pressed = true
-                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    onChange(true)
-                    waitForUpOrCancellation()
-                    pressed = false
-                    onChange(false)
-                }
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            label,
-            color = if (pressed) Color.White else GlassLabel,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.5.sp,
-        )
-    }
-}
-
-@Composable
-private fun SmallPillButton(
-    label: String,
-    width: Dp,
-    onChange: (Boolean) -> Unit,
-) {
-    val view = LocalView.current
-    var pressed by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(50)
-    Box(
-        modifier = Modifier
-            .width(width)
-            .height(28.dp)
-            .clip(shape)
-            .background(if (pressed) AccentCyanFill else GlassWell)
-            .border(1.dp, if (pressed) AccentCyan else GlassBorder, shape)
-            .pointerInput(label) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    pressed = true
-                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    onChange(true)
-                    waitForUpOrCancellation()
-                    pressed = false
-                    onChange(false)
-                }
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            label,
-            color = if (pressed) Color.White else GlassLabelMuted,
-            fontSize = if (label.length == 1) 15.sp else 11.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
-    }
-}
-
-@Composable
-private fun HomeBezelButton(onChange: (Boolean) -> Unit) {
-    val view = LocalView.current
-    var pressed by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(50)
-    Box(
-        modifier = Modifier
-            .width(52.dp)
-            .height(28.dp)
-            .clip(shape)
-            .background(if (pressed) AccentCyanFill else GlassWell)
-            .border(1.dp, if (pressed) AccentCyan else GlassBorder, shape)
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    pressed = true
-                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    onChange(true)
-                    waitForUpOrCancellation()
-                    pressed = false
-                    onChange(false)
-                }
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            Icons.Rounded.Home,
-            contentDescription = "HOME",
-            tint = if (pressed) Color.White else GlassLabel,
-            modifier = Modifier.size(17.dp),
-        )
-    }
-}
-
-@Composable
-private fun BezelActionButton(
-    onClick: () -> Unit,
-    content: @Composable () -> Unit,
-) {
-    val view = LocalView.current
-    var pressed by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(50)
-    Box(
-        modifier = Modifier
-            .width(40.dp)
-            .height(28.dp)
-            .clip(shape)
-            .background(if (pressed) AccentCyanFill else GlassWell)
-            .border(1.dp, if (pressed) AccentCyan else GlassBorder, shape)
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    pressed = true
-                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    val up = waitForUpOrCancellation()
-                    pressed = false
-                    if (up != null) onClick()
-                }
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        content()
-    }
-}
-
-/**
- * Translucent concave Wii U thumbstick with smooth 360-degree radial tracking.
- */
 @Composable
 private fun AnalogStickPad(
     size: Dp,
+    style: OverlayStyle,
+    modifier: Modifier = Modifier,
     onMove: (Float, Float) -> Unit,
+    onClickChange: (Boolean) -> Unit = {},
 ) {
     val view = LocalView.current
-    var active by remember { mutableStateOf(false) }
-    var normX by remember { mutableStateOf(0f) }
-    var normY by remember { mutableStateOf(0f) }
-
+    var owner by remember { mutableStateOf<Long?>(null) }
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    var axis by remember { mutableStateOf(Offset.Zero) }
+    var lastTapMs by remember { mutableStateOf(0L) }
+    var stickClicked by remember { mutableStateOf(false) }
+    val active = owner != null
+    val springBack by animateFloatAsState(
+        if (active) 1f else 0f, if (active) snap() else tween(110), label = "Stick return",
+    )
+    fun release() {
+        if (owner != null) onMove(0f, 0f)
+        if (stickClicked) {
+            stickClicked = false
+            onClickChange(false)
+        }
+        owner = null
+    }
     Canvas(
-        modifier = Modifier
+        modifier
             .size(size)
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    var trackedId: Long? = null
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Main)
-                        val cx = this.size.width / 2f
-                        val cy = this.size.height / 2f
-                        val maxR = min(cx, cy) * 0.62f
-
-                        val tracked = trackedId?.let { id -> event.changes.firstOrNull { it.id.value == id } }
-                        if (tracked == null) {
-                            val down = event.changes.firstOrNull { it.pressed }
-                            if (down != null) {
-                                trackedId = down.id.value
-                                active = true
-                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                val dx = down.position.x - cx
-                                val dy = down.position.y - cy
-                                val dist = hypot(dx, dy)
-                                val scale = if (dist > maxR && dist > 0f) maxR / dist else 1f
-                                val nx = ((dx * scale) / maxR).coerceIn(-1f, 1f)
-                                val ny = (-(dy * scale) / maxR).coerceIn(-1f, 1f)
-                                normX = nx
-                                normY = ny
-                                onMove(nx, ny)
-                                down.consume()
-                            }
-                        } else if (!tracked.pressed) {
-                            trackedId = null
-                            active = false
-                            normX = 0f
-                            normY = 0f
-                            onMove(0f, 0f)
-                            tracked.consume()
-                        } else {
-                            val dx = tracked.position.x - cx
-                            val dy = tracked.position.y - cy
-                            val dist = hypot(dx, dy)
-                            val scale = if (dist > maxR && dist > 0f) maxR / dist else 1f
-                            val nx = ((dx * scale) / maxR).coerceIn(-1f, 1f)
-                            val ny = (-(dy * scale) / maxR).coerceIn(-1f, 1f)
-                            normX = nx
-                            normY = ny
-                            onMove(nx, ny)
-                            tracked.consume()
-                        }
-                    }
+            .clip(CircleShape)
+            .contacts(Unit, ::release) { bounds, changes ->
+                val finger = changes.firstOrNull { it.id.value == owner }
+                    ?: changes.firstOrNull { it.pressed && !it.previousPressed }
+                    ?: return@contacts
+                if (!finger.pressed) {
+                    release()
+                    return@contacts
                 }
+                val radius = bounds.width / 2f
+                val point = (finger.position - Offset(radius, radius)) / radius
+                if (owner == null) {
+                    owner = finger.id.value
+                    origin = point
+                    val now = android.os.SystemClock.uptimeMillis()
+                    if (now - lastTapMs <= 260L) {
+                        stickClicked = true
+                        onClickChange(true)
+                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    } else {
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    }
+                    lastTapMs = now
+                }
+                val delta = point - origin
+                val distance = delta.getDistance()
+                val magnitude = ((distance - 0.06f) / 0.56f).coerceIn(0f, 1f)
+                axis = if (magnitude == 0f) Offset.Zero else delta * (magnitude / distance)
+                onMove(axis.x, -axis.y)
             },
     ) {
-        val cx = this.size.width / 2f
-        val cy = this.size.height / 2f
-        val outerR = min(cx, cy) - 2f
-        val maxTravel = outerR * 0.48f
-        val capR = outerR * 0.46f
+        val r = this.size.minDimension * 0.48f
+        val strokePx = 1.35.dp.toPx()
 
-        // Translucent outer stick ring
-        drawCircle(color = GlassWell, radius = outerR, center = Offset(cx, cy))
-        drawCircle(
-            color = if (active) AccentCyan.copy(alpha = 0.7f) else GlassBorder,
-            radius = outerR,
-            center = Offset(cx, cy),
-            style = Stroke(width = 1.4.dp.toPx()),
-        )
+        // Cemu-style neutral translucent outer track
+        drawCircle(style.trackFill, r)
+        drawCircle(if (active) style.activeStroke else style.trackStroke, r, style = Stroke(strokePx))
 
-        // Subtle cardinal dots
-        val tickColor = Color(0x40FFFFFF)
-        val tickR = outerR * 0.84f
-        drawCircle(tickColor, radius = 1.6.dp.toPx(), center = Offset(cx, cy - tickR))
-        drawCircle(tickColor, radius = 1.6.dp.toPx(), center = Offset(cx, cy + tickR))
-        drawCircle(tickColor, radius = 1.6.dp.toPx(), center = Offset(cx - tickR, cy))
-        drawCircle(tickColor, radius = 1.6.dp.toPx(), center = Offset(cx + tickR, cy))
+        val fraction = if (active) 1f else springBack
+        val travel = origin * 0.45f + axis * 0.50f
+        val cap = center + travel * (r * fraction * 0.50f / maxOf(0.50f, travel.getDistance()))
+        val capR = r * 0.54f
 
-        // Translucent thumbstick cap
-        val capCenter = Offset(cx + normX * maxTravel, cy - normY * maxTravel)
+        // Cemu-style matching thumbstick cap (inverts to bright white when active)
+        drawCircle(if (active) style.activeFill else style.idleFill, capR, cap)
+        drawCircle(if (active) style.activeStroke else style.idleStroke, capR, cap, style = Stroke(strokePx))
+        // Subtle inner thumb dish ring
         drawCircle(
-            color = if (active) AccentCyanFill else GlassCap,
-            radius = capR,
-            center = capCenter,
-        )
-        drawCircle(
-            color = if (active) AccentCyan else Color(0x66FFFFFF),
-            radius = capR,
-            center = capCenter,
-            style = Stroke(width = 1.6.dp.toPx()),
-        )
-        // Subtle inner concave ring
-        drawCircle(
-            color = Color(0x30FFFFFF),
-            radius = capR * 0.58f,
-            center = capCenter,
-            style = Stroke(width = 1.dp.toPx()),
+            if (active) style.activeInk.copy(alpha = 0.25f) else style.trackStroke,
+            capR * 0.62f,
+            cap,
+            style = Stroke(1.dp.toPx()),
         )
     }
 }
 
-/**
- * Seamless translucent Nintendo cross D-Pad with continuous 8-way thumb sliding and diagonals.
- */
 @Composable
 private fun UnifiedDPad(
     size: Dp,
+    style: OverlayStyle,
     onMaskChange: (Int) -> Unit,
 ) {
     val view = LocalView.current
     var activeMask by remember { mutableIntStateOf(0) }
-
+    fun update(mask: Int) {
+        if (mask == activeMask) return
+        activeMask = mask
+        onMaskChange(mask)
+        if (mask != 0) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    }
     Canvas(
-        modifier = Modifier
+        Modifier
             .size(size)
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    var trackedId: Long? = null
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Main)
-                        val cx = this.size.width / 2f
-                        val cy = this.size.height / 2f
-                        val deadR = min(cx, cy) * 0.16f
-
-                        val tracked = trackedId?.let { id -> event.changes.firstOrNull { it.id.value == id } }
-                        val pos = when {
-                            tracked == null -> {
-                                val down = event.changes.firstOrNull { it.pressed }
-                                if (down != null) {
-                                    trackedId = down.id.value
-                                    down.consume()
-                                    down.position
-                                } else null
-                            }
-                            !tracked.pressed -> {
-                                trackedId = null
-                                tracked.consume()
-                                null
-                            }
-                            else -> {
-                                tracked.consume()
-                                tracked.position
-                            }
-                        }
-
-                        val newMask = if (pos == null) {
-                            0
-                        } else {
-                            val dx = pos.x - cx
-                            val dy = pos.y - cy
-                            if (hypot(dx, dy) < deadR) {
-                                0
-                            } else {
-                                val deg = ((atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI) + 360.0) % 360.0
-                                when {
-                                    deg >= 337.5 || deg < 22.5 -> GamePadButtons.RIGHT
-                                    deg < 67.5 -> GamePadButtons.RIGHT or GamePadButtons.DOWN
-                                    deg < 112.5 -> GamePadButtons.DOWN
-                                    deg < 157.5 -> GamePadButtons.DOWN or GamePadButtons.LEFT
-                                    deg < 202.5 -> GamePadButtons.LEFT
-                                    deg < 247.5 -> GamePadButtons.LEFT or GamePadButtons.UP
-                                    deg < 292.5 -> GamePadButtons.UP
-                                    else -> GamePadButtons.UP or GamePadButtons.RIGHT
-                                }
-                            }
-                        }
-
-                        if (newMask != activeMask) {
-                            if (newMask != 0) {
-                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            }
-                            activeMask = newMask
-                            onMaskChange(newMask)
-                        }
+            .clip(CircleShape)
+            .contacts(Unit, { update(0) }) { bounds, changes ->
+                val point = changes.firstOrNull { it.pressed }?.position
+                val radius = bounds.width / 2f
+                val delta = point?.minus(Offset(radius, radius))
+                if (delta == null || delta.getDistance() < radius * 0.17f) {
+                    update(0)
+                } else {
+                    val (x, y) = delta
+                    var mask = 0
+                    if (abs(x) >= abs(y) * 0.414214f) {
+                        mask = if (x > 0) GamePadButtons.RIGHT else GamePadButtons.LEFT
                     }
+                    if (abs(y) >= abs(x) * 0.414214f) {
+                        mask = mask or (if (y > 0) GamePadButtons.DOWN else GamePadButtons.UP)
+                    }
+                    update(mask)
                 }
             },
     ) {
@@ -566,9 +520,9 @@ private fun UnifiedDPad(
         val bot = h - pad
         val lft = pad
         val rgt = w - pad
+        val strokePx = 1.35.dp.toPx()
 
-        // Single continuous 12-edge Nintendo cross path (so translucent fill never double-blends
-        // in the center AND the border traces only the outer perimeter cleanly!)
+        // Single continuous 12-edge Nintendo cross path (zero double-blended seams)
         val cross = Path().apply {
             moveTo(vL + r, top)
             lineTo(vR - r, top)
@@ -593,116 +547,97 @@ private fun UnifiedDPad(
             quadraticTo(vL, top, vL + r, top)
             close()
         }
-        drawPath(cross, color = GlassCap)
-        drawPath(cross, color = GlassBorder, style = Stroke(width = 1.2.dp.toPx()))
+        drawPath(cross, color = style.idleFill)
+        drawPath(cross, color = style.idleStroke, style = Stroke(width = strokePx))
 
-        // Active arm highlight
+        // Active arm highlight (crisp Cemu white inversion)
         val corner = CornerRadius(r, r)
         val armLen = hT - top
         fun drawArmHighlight(tl: Offset, sz: Size) {
-            drawRoundRect(color = AccentCyanFill, topLeft = tl, size = sz, cornerRadius = corner)
-            drawRoundRect(color = AccentCyan, topLeft = tl, size = sz, cornerRadius = corner, style = Stroke(1.4.dp.toPx()))
+            drawRoundRect(color = style.activeFill, topLeft = tl, size = sz, cornerRadius = corner)
         }
         if ((activeMask and GamePadButtons.UP) != 0) drawArmHighlight(Offset(vL, top), Size(arm, armLen))
         if ((activeMask and GamePadButtons.DOWN) != 0) drawArmHighlight(Offset(vL, hB), Size(arm, bot - hB))
         if ((activeMask and GamePadButtons.LEFT) != 0) drawArmHighlight(Offset(lft, hT), Size(vL - lft, arm))
         if ((activeMask and GamePadButtons.RIGHT) != 0) drawArmHighlight(Offset(vR, hT), Size(rgt - vR, arm))
 
-        // Embossed directional arrows & subtle pivot dimple
-        val tri = arm * 0.21f
+        // Classic Nintendo D-Pad subtle embossed directional ticks, generously inset from outer edges
         val cx = w / 2f
         val cy = h / 2f
-        fun arrow(center: Offset, dx: Float, dy: Float, lit: Boolean) {
-            val p = Path().apply {
-                moveTo(center.x + dx * tri, center.y + dy * tri)
-                lineTo(center.x - dy * tri * 0.7f - dx * tri * 0.5f, center.y + dx * tri * 0.7f - dy * tri * 0.5f)
-                lineTo(center.x + dy * tri * 0.7f - dx * tri * 0.5f, center.y - dx * tri * 0.7f - dy * tri * 0.5f)
-                close()
-            }
-            drawPath(p, color = if (lit) Color.White else Color(0x88FFFFFF))
+        val tickStart = min(w, h) * 0.23f
+        val tickEnd = min(w, h) * 0.35f
+        val tickW = 1.75.dp.toPx()
+        fun tick(dirX: Float, dirY: Float, lit: Boolean) {
+            drawLine(
+                color = if (lit) style.activeInk else style.idleInk,
+                start = Offset(cx + dirX * tickStart, cy + dirY * tickStart),
+                end = Offset(cx + dirX * tickEnd, cy + dirY * tickEnd),
+                strokeWidth = tickW,
+                cap = StrokeCap.Round,
+            )
         }
-        val arrowOff = min(w, h) * 0.34f
-        arrow(Offset(cx, cy - arrowOff), 0f, -1f, (activeMask and GamePadButtons.UP) != 0)
-        arrow(Offset(cx, cy + arrowOff), 0f, 1f, (activeMask and GamePadButtons.DOWN) != 0)
-        arrow(Offset(cx - arrowOff, cy), -1f, 0f, (activeMask and GamePadButtons.LEFT) != 0)
-        arrow(Offset(cx + arrowOff, cy), 1f, 0f, (activeMask and GamePadButtons.RIGHT) != 0)
-        drawCircle(color = Color(0x28FFFFFF), radius = arm * 0.19f, center = Offset(cx, cy), style = Stroke(1.dp.toPx()))
+        tick(0f, -1f, (activeMask and GamePadButtons.UP) != 0)
+        tick(0f, 1f, (activeMask and GamePadButtons.DOWN) != 0)
+        tick(-1f, 0f, (activeMask and GamePadButtons.LEFT) != 0)
+        tick(1f, 0f, (activeMask and GamePadButtons.RIGHT) != 0)
+        drawCircle(style.trackStroke, radius = arm * 0.17f, center = Offset(cx, cy), style = Stroke(1.dp.toPx()))
     }
 }
 
-/**
- * Multi-touch rollable ABXY diamond matching the Nintendo Wii U layout (X top, Y left, A right, B bottom).
- */
+private const val FACE_OFFSET = 0.315f
+private const val FACE_HIT = 0.25f
+
+private val FaceZone = GenericShape { size, _ ->
+    val center = Offset(size.width / 2f, size.height / 2f)
+    val shift = size.width * FACE_OFFSET
+    val radius = size.width * FACE_HIT
+    addOval(Rect(center + Offset(shift, 0f), radius))
+    addOval(Rect(center - Offset(shift, 0f), radius))
+    addOval(Rect(center + Offset(0f, shift), radius))
+    addOval(Rect(center - Offset(0f, shift), radius))
+}
+
 @Composable
 private fun AbxyDiamondPad(
     size: Dp,
+    style: OverlayStyle,
     onMaskChange: (Int) -> Unit,
 ) {
     val view = LocalView.current
     var activeMask by remember { mutableIntStateOf(0) }
-    val btnDiameter = (size.value * 0.34f).coerceIn(32f, 42f).dp
-
+    val btnDiameter = size * (1f - 2f * FACE_OFFSET)
+    fun update(mask: Int) {
+        if (mask == activeMask) return
+        val added = mask and activeMask.inv()
+        activeMask = mask
+        onMaskChange(mask)
+        if (added != 0) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+    }
     Box(
-        modifier = Modifier
+        Modifier
             .size(size)
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    val activePointers = mutableMapOf<Long, Offset>()
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Main)
-                        for (c in event.changes) {
-                            if (c.pressed) {
-                                activePointers[c.id.value] = c.position
-                                c.consume()
-                            } else {
-                                activePointers.remove(c.id.value)
-                            }
-                        }
-
-                        val w = this.size.width.toFloat()
-                        val h = this.size.height.toFloat()
-                        val cx = w / 2f
-                        val cy = h / 2f
-                        val r = min(w, h) * 0.315f
-                        val hitR = min(w, h) * 0.265f
-
-                        val centers = listOf(
-                            GamePadButtons.X to Offset(cx, cy - r),
-                            GamePadButtons.Y to Offset(cx - r, cy),
-                            GamePadButtons.A to Offset(cx + r, cy),
-                            GamePadButtons.B to Offset(cx, cy + r),
-                        )
-
-                        var newMask = 0
-                        for (pt in activePointers.values) {
-                            var hitAny = false
-                            for ((mask, c) in centers) {
-                                if (hypot(pt.x - c.x, pt.y - c.y) <= hitR) {
-                                    newMask = newMask or mask
-                                    hitAny = true
-                                }
-                            }
-                            if (!hitAny && hypot(pt.x - cx, pt.y - cy) <= min(w, h) * 0.52f) {
-                                val nearest = centers.minByOrNull { hypot(pt.x - it.second.x, pt.y - it.second.y) }
-                                if (nearest != null) newMask = newMask or nearest.first
-                            }
-                        }
-
-                        if (newMask != activeMask) {
-                            if ((newMask and activeMask.inv()) != 0) {
-                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            }
-                            activeMask = newMask
-                            onMaskChange(newMask)
-                        }
+            .clip(FaceZone)
+            .contacts(Unit, { update(0) }) { bounds, changes ->
+                var mask = 0
+                for (change in changes) {
+                    if (!change.pressed) continue
+                    val (x, y) = change.position / bounds.width.toFloat() - Offset(0.5f, 0.5f)
+                    val dx = abs(x) - FACE_OFFSET
+                    val dy = abs(y) - FACE_OFFSET
+                    if (dx * dx + y * y <= FACE_HIT * FACE_HIT) {
+                        mask = mask or (if (x > 0) GamePadButtons.A else GamePadButtons.Y)
+                    }
+                    if (dy * dy + x * x <= FACE_HIT * FACE_HIT) {
+                        mask = mask or (if (y > 0) GamePadButtons.B else GamePadButtons.X)
                     }
                 }
+                update(mask)
             },
     ) {
-        FaceCap("X", (activeMask and GamePadButtons.X) != 0, btnDiameter, Modifier.align(Alignment.TopCenter))
-        FaceCap("Y", (activeMask and GamePadButtons.Y) != 0, btnDiameter, Modifier.align(Alignment.CenterStart))
-        FaceCap("A", (activeMask and GamePadButtons.A) != 0, btnDiameter, Modifier.align(Alignment.CenterEnd))
-        FaceCap("B", (activeMask and GamePadButtons.B) != 0, btnDiameter, Modifier.align(Alignment.BottomCenter))
+        FaceCap("X", (activeMask and GamePadButtons.X) != 0, btnDiameter, style, Modifier.align(Alignment.TopCenter))
+        FaceCap("Y", (activeMask and GamePadButtons.Y) != 0, btnDiameter, style, Modifier.align(Alignment.CenterStart))
+        FaceCap("A", (activeMask and GamePadButtons.A) != 0, btnDiameter, style, Modifier.align(Alignment.CenterEnd))
+        FaceCap("B", (activeMask and GamePadButtons.B) != 0, btnDiameter, style, Modifier.align(Alignment.BottomCenter))
     }
 }
 
@@ -711,24 +646,26 @@ private fun FaceCap(
     label: String,
     pressed: Boolean,
     diameter: Dp,
+    style: OverlayStyle,
     modifier: Modifier = Modifier,
 ) {
     Box(
         modifier = modifier
             .size(diameter)
+            .scale(if (pressed) 0.94f else 1f)
             .clip(CircleShape)
-            .background(if (pressed) AccentCyanFill else GlassCap)
+            .background(if (pressed) style.activeFill else style.idleFill)
             .border(
-                width = if (pressed) 1.6.dp else 1.2.dp,
-                color = if (pressed) AccentCyan else GlassBorder,
+                width = 1.35.dp,
+                color = if (pressed) style.activeStroke else style.idleStroke,
                 shape = CircleShape,
             ),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
-            color = if (pressed) Color.White else GlassLabel,
-            fontSize = 15.sp,
+            color = if (pressed) style.activeInk else style.idleInk,
+            fontSize = with(LocalDensity.current) { (diameter * 0.44f).toSp() },
             fontWeight = FontWeight.Bold,
         )
     }

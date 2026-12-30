@@ -86,6 +86,10 @@ class GamePadInputState(private val bridge: NativeBridge) {
         flush()
     }
 
+    fun releaseScreenTouch() {
+        if (touchDown) setScreenTouch(false, touchX, touchY)
+    }
+
     fun setScreenTouch(down: Boolean, x: Int, y: Int) {
         touchDown = down
         touchX = x.coerceIn(0, 853)
