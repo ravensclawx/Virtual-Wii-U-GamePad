@@ -335,6 +335,7 @@ class MainActivity : ComponentActivity() {
         GamePadViewport(
             inputState = inputState,
             showControls = touchControls,
+            acceptTouch = acceptTouch,
             opacity = opacity,
             onOpenMenu = { showSheet = true },
             onPressTv = { bridge.nativePressTv() },
