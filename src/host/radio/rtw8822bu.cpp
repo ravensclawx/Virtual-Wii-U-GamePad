@@ -1245,9 +1245,11 @@ bool Rtw8822buDevice::SetChannel(uint8_t channel, uint8_t bwMhz, int8_t secOffse
     SetChannelCca(center, bw);
     SetChannelRfe(center);
     SetTxPower(center);
-    if (!iqkDone_ || (!skipIqk && (channel != curChannel_ || bw != curBw_))) {
+    if (!iqkDone_ || (!skipIqk && (channel != iqkChannel_ || bw != iqkBw_))) {
         DoIqk();
         iqkDone_ = true;
+        iqkChannel_ = channel;
+        iqkBw_ = bw;
     }
 
     curChannel_ = channel;
@@ -1524,6 +1526,8 @@ bool Rtw8822buDevice::Open(const std::string& firmwareDir, std::string& error) {
     Close();
     fwInitSent_ = false;
     iqkDone_ = false;
+    iqkChannel_ = 0;
+    iqkBw_ = 0xFF;
     h2cSeq_ = 0;
     if (!usb_.Open(info_.vid, info_.pid, info_.locationId, error)) return false;
 

@@ -190,14 +190,39 @@ void SoftSta::UpdateTsfLocked(uint64_t beaconTsfUs) {
     if (!tsfSynced_.load(std::memory_order_acquire)) {
         tsfOffsetUs_.store(sampleOff, std::memory_order_release);
         lastEstTsfUs_.store(beaconTsfUs, std::memory_order_relaxed);
+        lateBeaconStreak_ = 0;
         tsfSynced_.store(true, std::memory_order_release);
-    } else {
-        const int64_t curOff = tsfOffsetUs_.load(std::memory_order_relaxed);
-        const int64_t diff = sampleOff - curOff;
-        // Smooth USB/air arrival jitter; snap immediately if > 5 ms off.
-        const int64_t nextOff = (diff > 5000 || diff < -5000) ? sampleOff : (curOff + diff / 8);
-        tsfOffsetUs_.store(nextOff, std::memory_order_release);
+        return;
     }
+
+    const int64_t curOff = tsfOffsetUs_.load(std::memory_order_relaxed);
+    const int64_t diff = sampleOff - curOff;
+
+    // Minimum-delay TSF clock filter:
+    // A beacon stamped by the Wii U AP at air TX can only arrive LATE (queued behind 60 fps video
+    // bursts on air or USB), never early. Snapping backwards on a late beacon freezes
+    // EstimatedApTsfUs() for 10-20 ms and stalls KeepPace() + LVC_'s LCD scan phase loop!
+    // Track upward (less queuing delay) promptly, and slew downward gently (at most -40 us per
+    // 102.4 ms beacon = ~390 ppm, well above real crystal skew). Only hard-resync backwards if
+    // 20 consecutive beacons (~2 s) are >50 ms behind (AP reboot / TSF reset).
+    int64_t nextOff = curOff;
+    if (diff > 50000) {
+        nextOff = sampleOff;
+        lateBeaconStreak_ = 0;
+    } else if (diff >= 0) {
+        nextOff = curOff + std::min<int64_t>(diff, 2000) / 2;
+        lateBeaconStreak_ = 0;
+    } else if (diff < -50000) {
+        if (++lateBeaconStreak_ >= 20) {
+            nextOff = sampleOff;
+            lateBeaconStreak_ = 0;
+        }
+    } else {
+        lateBeaconStreak_ = 0;
+        const int64_t step = std::max<int64_t>(diff / 32, -40);
+        nextOff = curOff + step;
+    }
+    tsfOffsetUs_.store(nextOff, std::memory_order_release);
 }
 
 void SoftSta::SendProbeReq(const uint8_t ownMac[6], const std::string& ssid) {
@@ -1233,9 +1258,11 @@ void SoftSta::HandleRxFrame(const uint8_t* frame, size_t len, const RadioRxMeta&
             }
         }
         if (radio && csaNewCh != oldCh) {
-            std::printf("[SoftSTA] CSA: switching 5 GHz channel %u -> %u (%u MHz, count=%u)\n",
-                        oldCh, csaNewCh, bw, csaCount);
-            radio->SetChannel(csaNewCh, bw, 0, /*skipIqk=*/true);
+            // Re-run 5 GHz IQK (~40 ms) if crossing between 5 GHz sub-bands (e.g. ch 157 -> ch 40).
+            const bool bandChanged = ((oldCh <= 64) != (csaNewCh <= 64)) || ((oldCh >= 149) != (csaNewCh >= 149));
+            std::printf("[SoftSTA] CSA: switching 5 GHz channel %u -> %u (%u MHz, count=%u%s)\n",
+                        oldCh, csaNewCh, bw, csaCount, bandChanged ? ", re-IQK" : "");
+            radio->SetChannel(csaNewCh, bw, 0, /*skipIqk=*/!bandChanged);
             curChannel_.store(csaNewCh, std::memory_order_relaxed);
             lastKnownChannel_.store(csaNewCh, std::memory_order_relaxed);
         }

@@ -100,6 +100,8 @@ private:
     uint8_t txPwr5gBase_[2] = {0x26, 0x26}; // Path A/B 5GHz base power index
     uint8_t curChannel_ = 36;
     uint8_t curBw_ = 0; // 0=20M, 1=40M
+    uint8_t iqkChannel_ = 0;
+    uint8_t iqkBw_ = 0xFF;
     uint16_t rsvdBoundary_ = 0;
     uint16_t h2cSeq_ = 0;
     bool fwInitSent_ = false;

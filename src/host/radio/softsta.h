@@ -181,10 +181,11 @@ private:
     std::string scanTargetSsid_;
     std::vector<ScannedNetwork> scanResults_;
 
-    // TSF estimator (smoothed offset from steady_clock to AP TSF)
+    // TSF estimator (minimum-delay PLL from steady_clock to AP TSF)
     mutable std::atomic<bool> tsfSynced_{false};
     std::atomic<int64_t> tsfOffsetUs_{0};
     mutable std::atomic<uint64_t> lastEstTsfUs_{0};
+    int lateBeaconStreak_ = 0;
     std::atomic<int8_t> rssi_{-50};
     std::atomic<uint8_t> curChannel_{36};
     std::atomic<uint8_t> lastKnownChannel_{36};

@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
@@ -238,6 +239,33 @@ class MainActivity : ComponentActivity() {
         val ctrl = WindowInsetsControllerCompat(window, window.decorView)
         ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         ctrl.hide(WindowInsetsCompat.Type.systemBars())
+        // Prefer a 120 Hz display mode if the panel supports it (2x integer multiple of 60 Hz):
+        // halves SurfaceFlinger queue-to-present latency (~31 ms -> ~15 ms) and halves the 59.94 vs
+        // 60.13 Hz phase-beat step from 16.6 ms down to an imperceptible 8.3 ms.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val disp = display ?: return
+            val cur = disp.mode
+            val mode120 = disp.supportedModes
+                .filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+                .filter { it.refreshRate in 118f..122f }
+                .maxByOrNull { it.refreshRate }
+            if (mode120 != null) {
+                window.attributes = window.attributes.apply {
+                    preferredDisplayModeId = mode120.modeId
+                }
+            }
+        }
+    }
+
+    private fun applyPreferredSurfaceRate(surface: Surface) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val disp = display
+        val has120 = disp?.supportedModes?.any { it.refreshRate in 118f..122f } == true
+        if (has120) {
+            surface.setFrameRate(120f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+        } else {
+            surface.setFrameRate(59.94f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+        }
     }
 
     @OptIn(ExperimentalMaterial3Api::class)
@@ -508,9 +536,11 @@ class MainActivity : ComponentActivity() {
                 SurfaceView(ctx).apply {
                     holder.addCallback(object : SurfaceHolder.Callback {
                         override fun surfaceCreated(h: SurfaceHolder) {
+                            applyPreferredSurfaceRate(h.surface)
                             bridge.nativeSetSurface(h.surface)
                         }
                         override fun surfaceChanged(h: SurfaceHolder, format: Int, w: Int, hgt: Int) {
+                            applyPreferredSurfaceRate(h.surface)
                             bridge.nativeSetSurface(h.surface)
                         }
                         override fun surfaceDestroyed(h: SurfaceHolder) {

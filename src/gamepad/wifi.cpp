@@ -134,7 +134,7 @@ struct Wifi::Impl final : Station::Chip, soc::SdioCard {
         /* data frames carry 2 pad bytes after the 12-byte SDPCM header (data offset 14), like the pad's own
            transmissions, so the IP header ends up 32-bit aligned: the firmware's IP stack does word loads */
         int hdr = chan == 2 ? 14 : 12, len = hdr + plen;
-        memset(f->data, 0, sizeof f->data);
+        memset(f->data, 0, size_t(hdr));
         f->data[0] = uint8_t(len); f->data[1] = uint8_t(len >> 8);
         f->data[2] = uint8_t(~len); f->data[3] = uint8_t((~len) >> 8);
         f->data[4] = tx_seq_dongle++;

@@ -1,9 +1,13 @@
 // See video_decoder.h.
 #include "debug/switches.h"
 #include "gamepad/video_decoder.h"
+#include "host/platform.h"
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <thread>
 #include <vector>
 #include "host/video/ffmpeg_h264.h"
 #if defined(__aarch64__)
@@ -29,9 +33,65 @@ struct VideoDecoder::Impl {
     unsigned frame_num = 0, idr_id = 0;
     int trace = 0;                 /* pad.vdec */
 
-    std::vector<uint32_t> decoded = std::vector<uint32_t>(PIC_W * PIC_H), shown = std::vector<uint32_t>(PIC_W * PIC_H);
+    std::vector<uint32_t> decoded = std::vector<uint32_t>(PIC_W * PIC_H);
+    std::vector<uint32_t> shown   = std::vector<uint32_t>(PIC_W * PIC_H);
+    std::vector<uint32_t> workBuf = std::vector<uint32_t>(PIC_W * PIC_H);
     bool have_decoded = false, have_shown = false;
     unsigned long n_pictures = 0, n_errors = 0;
+
+    // Dedicated hardware VDEC worker thread: decodes H.264 + NEON YUV->BGRA in parallel with the
+    // ARM926 CPU (matching the real GamePad's independent VDEC silicon block) so complex frames
+    // never stall ARM926 execution, 48 kHz audio ticking, or LCD scan pacing.
+    std::mutex decMu;
+    std::condition_variable decCv;
+    std::thread decThread;
+    bool decStop = false;
+    bool decBusy = false;
+    bool decHasJob = false;
+    bool decResultOk = false;
+    std::vector<uint8_t> jobBytes;
+    bool jobIdr = false;
+    unsigned jobFrameNum = 0, jobIdrId = 0;
+
+    void EnsureDecThread() {
+        if (decThread.joinable()) return;
+        decStop = false;
+        decThread = std::thread([this] {
+            host::SetThreadName("GamePad-VDEC");
+            host::SetThreadPerformance();
+            std::unique_lock<std::mutex> lk(decMu);
+            for (;;) {
+                decCv.wait(lk, [&] { return decStop || decBusy; });
+                if (decStop) break;
+                const bool idr = jobIdr;
+                const unsigned fn = jobFrameNum;
+                const unsigned id = jobIdrId;
+                const size_t len = jobBytes.size();
+                lk.unlock();
+                const bool ok = (len > 0) && DecodeInto(jobBytes.data(), len, idr, fn, id, workBuf);
+                lk.lock();
+                decResultOk = ok;
+                decBusy = false;
+                decCv.notify_all();
+            }
+        });
+    }
+
+    void WaitDecIdle() {
+        if (!decThread.joinable()) return;
+        std::unique_lock<std::mutex> lk(decMu);
+        decCv.wait(lk, [&] { return !decBusy; });
+    }
+
+    void StopDecThread() {
+        if (!decThread.joinable()) return;
+        {
+            std::lock_guard<std::mutex> lk(decMu);
+            decStop = true;
+        }
+        decCv.notify_all();
+        decThread.join();
+    }
 
     /* ------------------------------------------------------------ the host's decoder */
     struct Bits { uint8_t *p; size_t n, cap; uint32_t acc; int bits; };
@@ -114,14 +174,14 @@ struct VideoDecoder::Impl {
 
     /* One picture's slice unit (escaped): the header the GamePad's decoder puts in front, then `data`, the slice's
        CABAC data. */
-    std::vector<uint8_t> BuildSlice(const uint8_t *data, size_t n, bool idr) const {
+    static std::vector<uint8_t> BuildSlice(const uint8_t *data, size_t n, bool idr, unsigned fnum, unsigned iid) {
         Bits b = {};
         PutBits(&b, idr ? 0x65 : 0x41, 8);
         PutUe(&b, 0);                             /* first macroblock */
         PutUe(&b, idr ? 7 : 5);                   /* I or P, the same for the whole picture */
         PutUe(&b, 0);
-        PutBits(&b, frame_num & 15, 4);
-        if (idr) PutUe(&b, idr_id & 0xffff);
+        PutBits(&b, fnum & 15, 4);
+        if (idr) PutUe(&b, iid & 0xffff);
         else { PutBits(&b, 0, 1); PutBits(&b, 0, 1); }     /* the default single reference, list as it is */
         if (idr) { PutBits(&b, 0, 1); PutBits(&b, 0, 1); } else PutBits(&b, 0, 1);
         if (!idr) PutUe(&b, 0);                   /* CABAC start tables 0 */
@@ -153,10 +213,10 @@ struct VideoDecoder::Impl {
 
     static uint8_t Clamp8(int v) { return uint8_t(v < 0 ? 0 : v > 255 ? 255 : v); }
 
-    bool Decode(const uint8_t *data, size_t n, bool idr) {
+    bool DecodeInto(const uint8_t *data, size_t n, bool idr, unsigned fnum, unsigned iid, std::vector<uint32_t>& target) {
         if (!SessionOpen()) return false;
         streamBuf = paramSets;
-        const std::vector<uint8_t> nal = BuildSlice(data, n, idr);
+        const std::vector<uint8_t> nal = BuildSlice(data, n, idr, fnum, iid);
         host::FfH264::Append(streamBuf, nal.data(), nal.size());
         host::FfH264::Frame f;
         if (!dec.Decode(streamBuf.data(), streamBuf.size(), f)) {
@@ -166,7 +226,7 @@ struct VideoDecoder::Impl {
         const uint32_t w = f.width < PIC_W ? f.width : PIC_W, h = f.height < PIC_H ? f.height : PIC_H;
         for (uint32_t y = 0; y < h; y++) {
             const uint8_t *yr = f.y + size_t(y) * f.yStride;
-            uint8_t *dst = reinterpret_cast<uint8_t *>(&decoded[size_t(y) * PIC_W]);
+            uint8_t *dst = reinterpret_cast<uint8_t *>(&target[size_t(y) * PIC_W]);
             uint32_t x = 0;
 #if defined(__aarch64__)
             const int16x8_t v16 = vdupq_n_s16(16);
@@ -226,17 +286,20 @@ struct VideoDecoder::Impl {
                 dst[4 * x + 3] = 255;
             }
         }
-        have_decoded = true;
         return true;
     }
-    void SessionClose(void) { dec.Reset(); paramSets.clear(); }
+    void SessionClose(void) { StopDecThread(); dec.Reset(); paramSets.clear(); }
 
     /* ------------------------------------------------------------ the registers */
     void UpdateInterrupt(void) {
         if (events & ~(vr[0x30 / 4] >> 16) & 0xff) soc.Raise(VDEC_IRQ);
     }
 
-    void Stop(void) { running = false; qn = 0; busy = 0; }
+    void Stop(void) {
+        WaitDecIdle();
+        decHasJob = false;
+        running = false; qn = 0; busy = 0;
+    }
 
     uint32_t Read(uint32_t off, int size) {
         switch (off & ~3u) {
@@ -272,6 +335,8 @@ struct VideoDecoder::Impl {
         if ((off & ~3u) == 0x00) {
             if (val & (1u << 17)) Stop();
             if (val & (1u << 16)) {
+                WaitDecIdle();
+                decHasJob = false;
                 running = true; first_pic = true; busy = 0;
                 if (trace) fprintf(stderr, "[vdec] started, reading from %06x, %d waiting\n", rp, qn);
             }
@@ -282,43 +347,91 @@ struct VideoDecoder::Impl {
         if (engineSeen) engineSeen(off & ~3u, val);
     }
 
-    void Picture(void) {
-        uint32_t end = queue[0], lo = vr[0x24 / 4] & 0x00ffffff, hi = vr[0x28 / 4] & 0x00ffffff;
-        memmove(queue, queue + 1, sizeof queue - sizeof queue[0]); qn--;
-        static uint8_t buf[0x40000]; size_t n = 0;           /* (scratch) */
-        if (hi > lo && rp < lo && rp + (hi - lo) >= lo && rp + (hi - lo) < hi) rp += hi - lo;   /* a start given below the ring: see above */
-        uint32_t a = rp;
+    uint32_t jobEnd = 0;
+
+    void StartPicture(void) {
+        // Peek queue[0] and copy slice bytes out of ARM926 RAM without modifying `qn` or `rp` yet:
+        // LVC_ reads +0x2C (rp) and +0x34 (qn) while the picture is decoding and expects them to
+        // advance only when VDEC finishes the picture and raises VDEC_IRQ.
+        const uint32_t end = queue[0], lo = vr[0x24 / 4] & 0x00ffffff, hi = vr[0x28 / 4] & 0x00ffffff;
+        uint32_t startRp = rp;
+        if (hi > lo && startRp < lo && startRp + (hi - lo) >= lo && startRp + (hi - lo) < hi) startRp += hi - lo;
+        uint32_t a = startRp;
+        EnsureDecThread();
+        WaitDecIdle();
+        jobBytes.clear();
         if (hi > lo && a >= lo && a < hi && end >= lo && end <= hi) {
-            while (a != end && n < sizeof buf) {
+            while (a != end && jobBytes.size() < 0x40000u) {
                 uint8_t *p = soc.Memory(a);
-                buf[n++] = p ? *p : 0;
+                jobBytes.push_back(p ? *p : 0);
                 if (++a >= hi && a != end) a = lo;
             }
         }
-        rp = end;
-        bool idr = first_pic, ok = n > 0;
-        first_pic = false;
-        if (ok) {
-            if (idr) { frame_num = 0; idr_id++; } else frame_num++;
-            ok = Decode(buf, n, idr);
+        jobEnd = end;
+        const bool idr = first_pic;
+        unsigned fn = frame_num, iid = idr_id;
+        if (!jobBytes.empty()) {
+            if (idr) { fn = 0; iid++; } else fn++;
         }
-        if (ok) { n_pictures++; events |= 1; }
-        else { n_errors++; events |= 2; }
-        if (trace && (idr || !ok || n_pictures % 600 == 0)) fprintf(stderr, "[vdec] picture %lu%s, %zu bytes%s\n", n_pictures, idr ? " (key)" : "", n, ok ? "" : ": not decoded");
+        {
+            std::lock_guard<std::mutex> lk(decMu);
+            jobIdr = idr;
+            jobFrameNum = fn;
+            jobIdrId = iid;
+            decResultOk = false;
+            decBusy = true;
+        }
+        decHasJob = true;
+        decCv.notify_one();
+    }
+
+    void FinishPicture(void) {
+        WaitDecIdle();
+        decHasJob = false;
+        if (qn > 0) {
+            memmove(queue, queue + 1, sizeof queue - sizeof queue[0]);
+            qn--;
+        }
+        rp = jobEnd;
+        first_pic = false;
+        if (!jobBytes.empty()) {
+            frame_num = jobFrameNum;
+            idr_id = jobIdrId;
+        }
+        const bool ok = decResultOk;
+        if (ok) {
+            decoded.swap(workBuf);
+            have_decoded = true;
+            n_pictures++;
+            events |= 1;
+        } else {
+            n_errors++;
+            events |= 2;
+        }
+        if (trace && (jobIdr || !ok || n_pictures % 600 == 0)) {
+            fprintf(stderr, "[vdec] picture %lu%s, %zu bytes%s\n", n_pictures, jobIdr ? " (key)" : "", jobBytes.size(), ok ? "" : ": not decoded");
+        }
         UpdateInterrupt();
     }
 
     void Tick(int cycles) {
-        if (!running || !qn) return;
-        if (busy <= 0) { busy = DECODE_CYCLES; return; }
+        if (!running) return;
+        if (!decHasJob) {
+            if (!qn) return;
+            StartPicture();
+            busy = DECODE_CYCLES;
+            return;
+        }
         busy -= cycles;
-        if (busy <= 0) Picture();
+        if (busy <= 0) FinishPicture();
     }
 
-    /* the display takes the newest decoded picture */
+    /* the display takes the newest decoded picture (O(1) swap, zero 1.6 MB memcpy) */
     void Flip(void) {
         if (!have_decoded) return;
-        shown = decoded; have_shown = true;
+        shown.swap(decoded);
+        have_decoded = false;
+        have_shown = true;
     }
     const uint32_t *Shown(void) const { return have_shown ? shown.data() : NULL; }
 

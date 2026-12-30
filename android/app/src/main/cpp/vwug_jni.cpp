@@ -17,7 +17,9 @@
 #include "provision/gamepad_provisioner.h"
 #include "provision/http_android.h"
 #include <aaudio/AAudio.h>
+#include <android/choreographer.h>
 #include <android/log.h>
+#include <android/looper.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
 #include <jni.h>
@@ -255,19 +257,209 @@ private:
     gamepad::NfcTagInfo tag_{};
 };
 
-// ---- Low-latency AAudio Speaker (48 kHz stereo) & Mic (48 kHz mono)
+// ---- Low-latency AAudio Speaker (48 kHz stereo with adaptive resampler + OLA stretch/drop) & Mic (48 kHz mono)
 struct AndroidAudio {
+    static constexpr uint32_t kRing = 32768;
+    static constexpr int kTarget = 1024;  // 21.3 ms jitter buffer (matches desktop audio.h; zero skips)
+    static constexpr int kXfade = 256;
+
+    struct AdaptiveRing {
+        int16_t buf[kRing * 2] = {};
+        std::atomic<uint32_t> r{0}, w{0};
+        double frac = 0.0;
+        uint32_t played = 0;
+        float xfade[kXfade * 2] = {};
+        int xfadePos = 0, xfadeLen = 0;
+
+        int Have() const { return int((w.load(std::memory_order_acquire) - r.load(std::memory_order_relaxed)) & (kRing - 1)); }
+        void Reset() { r.store(0); w.store(0); frac = 0.0; played = 0; xfadePos = xfadeLen = 0; }
+        void Drop(int n) {
+            n = std::min(n, Have());
+            r.store((r.load(std::memory_order_relaxed) + uint32_t(n)) & (kRing - 1), std::memory_order_release);
+            played = 0;
+        }
+        void Write(const int16_t* frames, int n) {
+            uint32_t at = w.load(std::memory_order_relaxed);
+            n = std::min(n, int(kRing) - 1 - Have());
+            for (int i = 0; i < n; i++) {
+                buf[size_t(at) * 2] = frames[i * 2];
+                buf[size_t(at) * 2 + 1] = frames[i * 2 + 1];
+                at = (at + 1) & (kRing - 1);
+            }
+            w.store(at, std::memory_order_release);
+        }
+        int FindStretchLag() const {
+            constexpr int kMinLag = 480, kMaxLag = 1440;
+            const uint32_t at = r.load(std::memory_order_relaxed);
+            auto monoAt = [&](uint32_t idx) -> double {
+                const int16_t* p = &buf[size_t(idx & (kRing - 1)) * 2];
+                return 0.5 * (double(p[0]) + double(p[1]));
+            };
+            auto corr = [&](int lag) -> double {
+                double dot = 0.0, e0 = 1.0, e1 = 1.0;
+                const uint32_t base = (at + kRing - uint32_t(lag)) & (kRing - 1);
+                for (int i = 0; i < kXfade; i += 4) {
+                    const double a = monoAt(at + uint32_t(i));
+                    const double b = monoAt(base + uint32_t(i));
+                    dot += a * b; e0 += a * a; e1 += b * b;
+                }
+                return dot / std::sqrt(e0 * e1);
+            };
+            int bestLag = 960;
+            double bestScore = -2.0;
+            for (int lag = kMinLag; lag <= kMaxLag; lag += 8) {
+                const double sc = corr(lag);
+                if (sc > bestScore) { bestScore = sc; bestLag = lag; }
+            }
+            for (int lag = std::max(kMinLag, bestLag - 8); lag <= std::min(kMaxLag, bestLag + 8); lag++) {
+                const double sc = corr(lag);
+                if (sc > bestScore) { bestScore = sc; bestLag = lag; }
+            }
+            return bestLag;
+        }
+        void DropSmooth(int n) {
+            if (n <= 0) return;
+            constexpr int kDropFade = 128;
+            if (xfadePos >= xfadeLen && Have() >= n + kDropFade + 2) {
+                const uint32_t oldAt = r.load(std::memory_order_relaxed);
+                const uint32_t newAt = (oldAt + uint32_t(n)) & (kRing - 1);
+                const float f = float(frac);
+                for (int i = 0; i < kDropFade; i++) {
+                    const float wgt = float(0.5 - 0.5 * std::cos(3.14159265358979323846 * double(i) / double(kDropFade)));
+                    const int16_t* a0 = &buf[size_t((oldAt + uint32_t(i)) & (kRing - 1)) * 2];
+                    const int16_t* a1 = &buf[size_t((oldAt + uint32_t(i) + 1u) & (kRing - 1)) * 2];
+                    const int16_t* b0 = &buf[size_t((newAt + uint32_t(i)) & (kRing - 1)) * 2];
+                    const int16_t* b1 = &buf[size_t((newAt + uint32_t(i) + 1u) & (kRing - 1)) * 2];
+                    for (int c = 0; c < 2; c++) {
+                        const float sa = float(a0[c]) + (float(a1[c]) - float(a0[c])) * f;
+                        const float sb = float(b0[c]) + (float(b1[c]) - float(b0[c])) * f;
+                        xfade[size_t(i) * 2 + size_t(c)] = sa * (1.0f - wgt) + sb * wgt;
+                    }
+                }
+                xfadePos = 0;
+                xfadeLen = kDropFade;
+                r.store((newAt + uint32_t(kDropFade)) & (kRing - 1), std::memory_order_release);
+                played = 0;
+                return;
+            }
+            Drop(n);
+        }
+        bool ApplyStretch(int lag) {
+            const int have = Have();
+            if (lag < kXfade || lag > 2048 || played < uint32_t(lag) || have < kXfade + 2 || have + lag >= int(kRing) - 2048) return false;
+            const uint32_t at = r.load(std::memory_order_relaxed);
+            const uint32_t rew = (at + kRing - uint32_t(lag)) & (kRing - 1);
+            const float f = float(frac);
+            for (int i = 0; i < kXfade; i++) {
+                const float wgt = float(0.5 - 0.5 * std::cos(3.14159265358979323846 * double(i) / double(kXfade)));
+                const int16_t* a0 = &buf[size_t((at + uint32_t(i)) & (kRing - 1)) * 2];
+                const int16_t* a1 = &buf[size_t((at + uint32_t(i) + 1u) & (kRing - 1)) * 2];
+                const int16_t* b0 = &buf[size_t((rew + uint32_t(i)) & (kRing - 1)) * 2];
+                const int16_t* b1 = &buf[size_t((rew + uint32_t(i) + 1u) & (kRing - 1)) * 2];
+                for (int c = 0; c < 2; c++) {
+                    const float sa = float(a0[c]) + (float(a1[c]) - float(a0[c])) * f;
+                    const float sb = float(b0[c]) + (float(b1[c]) - float(b0[c])) * f;
+                    xfade[size_t(i) * 2 + size_t(c)] = sa * (1.0f - wgt) + sb * wgt;
+                }
+            }
+            xfadePos = 0;
+            xfadeLen = kXfade;
+            r.store((rew + uint32_t(kXfade)) & (kRing - 1), std::memory_order_release);
+            const uint32_t rewound = uint32_t(lag - kXfade);
+            played = played > rewound ? played - rewound : 0u;
+            return true;
+        }
+        bool Read(double step, float out[2]) {
+            if (xfadePos < xfadeLen) {
+                out[0] = xfade[size_t(xfadePos) * 2];
+                out[1] = xfade[size_t(xfadePos) * 2 + 1];
+                xfadePos++;
+                return true;
+            }
+            uint32_t at = r.load(std::memory_order_relaxed);
+            int have = Have();
+            if (have < 2) return false;
+            const uint32_t next = (at + 1) & (kRing - 1);
+            const int16_t* a = &buf[size_t(at) * 2];
+            const int16_t* b = &buf[size_t(next) * 2];
+            out[0] = float(a[0] + (b[0] - a[0]) * frac);
+            out[1] = float(a[1] + (b[1] - a[1]) * frac);
+            frac += step;
+            while (frac >= 1.0 && have > 1) {
+                frac -= 1.0;
+                at = (at + 1) & (kRing - 1);
+                have--;
+                if (played < kRing) played++;
+            }
+            r.store(at, std::memory_order_release);
+            return true;
+        }
+    };
+
     std::mutex mu;
     AAudioStream* outStream = nullptr;
     AAudioStream* inStream = nullptr;
     std::atomic<bool> micPermitted{false};
+    AdaptiveRing ring;
+    bool playing = false;
+    double fill = kTarget;
+    float last[2] = {0.0f, 0.0f};
+    float gainCur = 0.0f;
 
-    static aaudio_data_callback_result_t SpeakerCb(AAudioStream*, void*, void* audioData, int32_t numFrames) {
-        auto* out = static_cast<int16_t*>(audioData);
-        const int got = gamepad::Speaker(out, numFrames);
-        if (got < numFrames) {
-            std::memset(out + size_t(got) * 2, 0, size_t(numFrames - got) * 2 * sizeof(int16_t));
+    void MixSpeaker(int16_t* out, int frames) {
+        int16_t tmp[1024 * 2];
+        for (;;) {
+            const int space = int(kRing) - 1 - ring.Have();
+            if (space <= 0) break;
+            const int n = gamepad::Speaker(tmp, std::min(1024, space));
+            if (n <= 0) break;
+            ring.Write(tmp, n);
         }
+
+        int have = ring.Have() + (ring.xfadeLen - ring.xfadePos);
+        if (have > 4 * kTarget) {
+            if (playing) ring.DropSmooth(ring.Have() - kTarget);
+            else ring.Drop(ring.Have() - kTarget);
+            have = ring.Have() + (ring.xfadeLen - ring.xfadePos);
+            fill = have;
+        }
+        if (!playing && have >= kTarget * 3 / 4) {
+            playing = true;
+            fill = have;
+            ring.frac = 0.0;
+            ring.xfadePos = ring.xfadeLen = 0;
+            ring.played = 0;
+        }
+        if (playing && have < kTarget / 3 && ring.xfadePos >= ring.xfadeLen) {
+            if (ring.ApplyStretch(ring.FindStretchLag())) {
+                have = ring.Have() + (ring.xfadeLen - ring.xfadePos);
+            }
+        }
+
+        const double alpha = std::clamp(0.01 * (double(frames) / 512.0), 0.005, 0.05);
+        fill += alpha * (have - fill);
+        const double step = 1.0 + 0.002 * std::clamp((fill - kTarget) / (kTarget / 2.0), -1.0, 1.0);
+        constexpr float kGainStep = 1.0f / 240.0f;
+
+        for (int i = 0; i < frames; i++) {
+            float p[2] = {};
+            if (playing) {
+                if (ring.Read(step, p)) { last[0] = p[0]; last[1] = p[1]; }
+                else { playing = false; last[0] *= 0.985f; last[1] *= 0.985f; p[0] = last[0]; p[1] = last[1]; }
+            } else {
+                last[0] *= 0.985f; last[1] *= 0.985f; p[0] = last[0]; p[1] = last[1];
+            }
+            const float target = playing ? 1.0f : 0.0f;
+            if (gainCur < target) gainCur = std::min(gainCur + kGainStep, target);
+            else if (gainCur > target) gainCur = std::max(gainCur - kGainStep, target);
+            out[i * 2]     = int16_t(std::clamp(p[0] * gainCur, -32768.0f, 32767.0f));
+            out[i * 2 + 1] = int16_t(std::clamp(p[1] * gainCur, -32768.0f, 32767.0f));
+        }
+    }
+
+    static aaudio_data_callback_result_t SpeakerCb(AAudioStream*, void* userData, void* audioData, int32_t numFrames) {
+        auto* self = static_cast<AndroidAudio*>(userData);
+        self->MixSpeaker(static_cast<int16_t*>(audioData), numFrames);
         return AAUDIO_CALLBACK_RESULT_CONTINUE;
     }
 
@@ -281,6 +473,11 @@ struct AndroidAudio {
     void StartSpeaker() {
         std::lock_guard<std::mutex> lk(mu);
         if (outStream) return;
+        ring.Reset();
+        playing = false;
+        fill = kTarget;
+        last[0] = last[1] = 0.0f;
+        gainCur = 0.0f;
         AAudioStreamBuilder* b = nullptr;
         if (AAudio_createStreamBuilder(&b) != AAUDIO_OK || !b) return;
         AAudioStreamBuilder_setDirection(b, AAUDIO_DIRECTION_OUTPUT);
@@ -289,7 +486,7 @@ struct AndroidAudio {
         AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16);
         AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
         AAudioStreamBuilder_setSharingMode(b, AAUDIO_SHARING_MODE_SHARED);
-        AAudioStreamBuilder_setDataCallback(b, SpeakerCb, nullptr);
+        AAudioStreamBuilder_setDataCallback(b, SpeakerCb, this);
         AAudioStream* s = nullptr;
         if (AAudioStreamBuilder_openStream(b, &s) == AAUDIO_OK && s) {
             if (AAudioStream_requestStart(s) == AAUDIO_OK) {
@@ -348,9 +545,10 @@ struct AndroidAudio {
     }
 };
 
-// ---- Event-driven Surface renderer (ANativeWindow 854x480 RGBA_8888)
-// Runs on its own high-priority native thread woken directly by gamepad::WaitForScreen(),
-// eliminating both 16 ms UI-thread polling jitter and main-thread stalls during touch input.
+// ---- Hardware-VSync-paced Surface renderer (ANativeWindow 854x480 RGBA_8888)
+// Uses NDK AChoreographer on its own ALooper thread so we present at most once per display VSync
+// using the newest decoded frame. Keeps BLAST BufferQueue depth at 1 (~12-16 ms q2p instead of
+// filling all 4 buffers to 64 ms!), eliminating queue-full backpressure stalls and cutting ~48 ms of lag.
 struct AndroidDisplay {
     std::mutex mu;
     ANativeWindow* window = nullptr;
@@ -358,7 +556,42 @@ struct AndroidDisplay {
     bool lastPowered = false;
     std::vector<uint8_t> rgba = std::vector<uint8_t>(size_t(gamepad::kScreenWidth) * gamepad::kScreenHeight * 4);
     std::atomic<bool> stopThread{false};
+    ALooper* looper = nullptr;
     std::thread renderThread;
+    int64_t lastVsyncNs = 0;
+    int64_t lastBlitVsyncNs = 0;
+
+    static void OnVsync(int64_t frameTimeNanos, void* data) {
+        auto* self = static_cast<AndroidDisplay*>(data);
+        if (self->stopThread.load(std::memory_order_acquire)) return;
+        const int64_t dtNs = (self->lastVsyncNs > 0) ? (frameTimeNanos - self->lastVsyncNs) : 16666667;
+        self->lastVsyncNs = frameTimeNanos;
+        const bool isHighRefresh = (dtNs < 11000000);  // e.g. 120 Hz (8.33 ms)
+        uint64_t prevGen;
+        {
+            std::lock_guard<std::mutex> lk(self->mu);
+            prevGen = self->lastGen;
+        }
+        // On a 120 Hz panel, hold a strict >= 2-VSync (16.63 ms) cadence between presented frames
+        // unless >= 2 frames are queued. This eliminates 24.9 <-> 8.3 ms boundary chatter while
+        // keeping 120 Hz's ~15 ms q2p latency and gentle 8.3 ms (half-frame) phase-slip steps.
+        const uint64_t curGen = gamepad::ScreenGeneration();
+        const bool holdForCadence = isHighRefresh && self->lastBlitVsyncNs > 0 &&
+            (frameTimeNanos - self->lastBlitVsyncNs) < 12000000 &&
+            (curGen - prevGen) < 2;
+        if (!holdForCadence) {
+            const int graceMs = isHighRefresh ? 2 : 4;
+            if (curGen == prevGen) {
+                gamepad::WaitForScreen(prevGen, graceMs);
+            }
+            if (self->Blit(false)) {
+                self->lastBlitVsyncNs = frameTimeNanos;
+            }
+        }
+        if (!self->stopThread.load(std::memory_order_acquire)) {
+            AChoreographer_postFrameCallback64(AChoreographer_getInstance(), OnVsync, self);
+        }
+    }
 
     void StartThreadLocked() {
         if (renderThread.joinable()) return;
@@ -366,21 +599,28 @@ struct AndroidDisplay {
         renderThread = std::thread([this] {
             host::SetThreadName("VWUG-Display");
             host::SetThreadInteractive();
+            ALooper* lp = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                looper = lp;
+            }
+            AChoreographer_postFrameCallback64(AChoreographer_getInstance(), OnVsync, this);
             while (!stopThread.load(std::memory_order_acquire)) {
-                uint64_t gen;
-                {
-                    std::lock_guard<std::mutex> lk(mu);
-                    gen = lastGen;
-                }
-                if (gamepad::WaitForScreen(gen, 50)) {
-                    Blit(false);
-                }
+                ALooper_pollOnce(50, nullptr, nullptr, nullptr);
+            }
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                looper = nullptr;
             }
         });
     }
 
     void StopThread() {
         stopThread.store(true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            if (looper) ALooper_wake(looper);
+        }
         if (renderThread.joinable()) renderThread.join();
     }
 
@@ -391,6 +631,7 @@ struct AndroidDisplay {
             if (window) ANativeWindow_release(window);
             window = win;
             lastGen = UINT64_MAX;
+            lastBlitVsyncNs = 0;
             if (window) {
                 ANativeWindow_setBuffersGeometry(window, gamepad::kScreenWidth, gamepad::kScreenHeight,
                                                  WINDOW_FORMAT_RGBA_8888);
@@ -403,17 +644,17 @@ struct AndroidDisplay {
         }
     }
 
-    void Blit(bool force = false) {
+    bool Blit(bool force = false) {
         std::lock_guard<std::mutex> lk(mu);
-        if (!window) return;
+        if (!window) return false;
         const uint64_t gen = gamepad::ScreenGeneration();
         const bool powered = gamepad::Screen(rgba.data());
-        if (!force && gen == lastGen && powered == lastPowered) return;
+        if (!force && gen == lastGen && powered == lastPowered) return false;
         lastGen = gen;
         lastPowered = powered;
 
         ANativeWindow_Buffer buf{};
-        if (ANativeWindow_lock(window, &buf, nullptr) != 0) return;
+        if (ANativeWindow_lock(window, &buf, nullptr) != 0) return false;
         auto* dst = static_cast<uint8_t*>(buf.bits);
         const int rowBytes = std::min(buf.width, gamepad::kScreenWidth) * 4;
         const int rows = std::min(buf.height, gamepad::kScreenHeight);
@@ -429,6 +670,7 @@ struct AndroidDisplay {
             }
         }
         ANativeWindow_unlockAndPost(window);
+        return true;
     }
 };
 

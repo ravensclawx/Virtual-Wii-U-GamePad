@@ -71,7 +71,7 @@ inline void SetThreadName(const char* name) {
 // steers emulated CPU/GPU/DSP threads onto the high-frequency performance core cluster (sharing the larger
 // P-cluster L2 cache), while SetThreadInteractive() keeps background I/O/video threads free to use all cores.
 namespace detail {
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__)
 struct CpuTopology {
     cpu_set_t all{};
     cpu_set_t perf{};
@@ -123,7 +123,7 @@ inline const CpuTopology& Topology() {
 } // namespace detail
 
 inline unsigned PerformanceCoreCount() {
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__)
     const auto& t = detail::Topology();
     if (t.hasHetero && t.perfCount > 0) return t.perfCount;
 #endif
@@ -139,6 +139,8 @@ inline void SetThreadInteractive() {
 #elif defined(__ANDROID__)
     ::setpriority(PRIO_PROCESS, 0, -8);
     ::prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
+    const auto& t = detail::Topology();
+    if (t.hasHetero) ::sched_setaffinity(0, sizeof(cpu_set_t), &t.all);
 #elif defined(__linux__)
     ::prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
     const auto& t = detail::Topology();
@@ -154,6 +156,8 @@ inline void SetThreadPerformance() {
 #elif defined(__ANDROID__)
     ::setpriority(PRIO_PROCESS, 0, -10);
     ::prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
+    const auto& t = detail::Topology();
+    if (t.hasHetero) ::sched_setaffinity(0, sizeof(cpu_set_t), &t.perf);
 #elif defined(__linux__)
     ::prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
     const auto& t = detail::Topology();
