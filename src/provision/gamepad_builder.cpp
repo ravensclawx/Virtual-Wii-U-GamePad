@@ -131,6 +131,19 @@ bool BuildGamepadFiles(const std::string& gamepadDir, Region region,
     const uint8_t uicRegion = (region == Region::JPN) ? 0x00u : (region == Region::EUR) ? 0x02u : 0x01u;
     WriteUicBlock(eeprom, 0x1200, &board, 1);
     WriteUicBlock(eeprom, 0x1203, &uicRegion, 1);
+    // Factory IMU calibration blocks (0x121E accel 8192/g, 0x122C gyro 154000 per 6*200 deg/s)
+    uint8_t accCal[12]{};
+    accCal[7] = 0x20u; accCal[9] = 0x20u; accCal[11] = 0x20u;
+    WriteUicBlock(eeprom, 0x121E, accCal, sizeof accCal);
+    uint8_t gyroCal[19]{};
+    constexpr uint32_t kGyroScale = 154000u;
+    for (int i = 0; i < 3; i++) {
+        gyroCal[9 + 3 * i + 0] = uint8_t(kGyroScale & 0xFFu);
+        gyroCal[9 + 3 * i + 1] = uint8_t((kGyroScale >> 8) & 0xFFu);
+        gyroCal[9 + 3 * i + 2] = uint8_t((kGyroScale >> 16) & 0xFFu);
+    }
+    gyroCal[18] = 200u;
+    WriteUicBlock(eeprom, 0x122C, gyroCal, sizeof gyroCal);
     // Language bank & version record at 0x1356..0x135B (6 bytes, no +0x80 backup):
     // LVC_ reads LE32(0x1356) where bits [7:0] = language bank ID and bits [31:8] = 24-bit language version,
     // followed by 2-byte CRC-16 LE. DRC language file header bytes [0..3] are [bankId, verHi, verLo, verRev].

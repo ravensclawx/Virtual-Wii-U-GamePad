@@ -286,6 +286,10 @@ class MainActivity : ComponentActivity() {
             var keepScreenOn = false
             while (true) {
                 if (tick % 10 == 0) {
+                    @Suppress("DEPRECATION")
+                    val rot = display?.rotation ?: Surface.ROTATION_90
+                    hostSensors.setDisplayRotation(rot)
+                    frontCamera.setDisplayRotation(rot)
                     hostSensors.syncHostPowerAndAudio()
                     val st = bridge.pollStatus()
                     statusState.value = st

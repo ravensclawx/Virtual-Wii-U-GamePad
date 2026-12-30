@@ -124,6 +124,34 @@ struct Uic::Impl {
             if (!memcmp(e + 8, "UMI_", 4)) { memcpy(&version, e + 12, 4); return; }
         }
     }
+    void EnsureMotionCalibration() {
+        // Accelerometer factory calibration at 0x121E (12 bytes + CRC16 + backup at +0x80):
+        //   int16_t zero[3] = {0, 0, 0}, int16_t one_g[3] = {8192, 8192, 8192} (0x2000/g, matching LVC_ & VPAD).
+        const uint8_t* ap = &eeprom[0x121e - EE_BASE];
+        if (Crc16(ap, 12) != uint16_t(ap[12] | (ap[13] << 8))) {
+            uint8_t accCal[12]{};
+            Put16(accCal + 6, 0x2000);
+            Put16(accCal + 8, 0x2000);
+            Put16(accCal + 10, 0x2000);
+            EepromBlock(0x121e, accCal, 12);
+        }
+        // Gyroscope factory calibration at 0x122C (19 bytes + CRC16 + backup at +0x80):
+        //   s24_le zero[3] = {0, 0, 0}, s24_le scale[3] = {154000, 154000, 154000} (counts per 6 * ref_dps),
+        //   uint8_t ref_dps = 200 (0xC8) -> 154000 / 1200 = 128.333 counts/(deg/s).
+        const uint8_t* gp = &eeprom[0x122c - EE_BASE];
+        if (Crc16(gp, 19) != uint16_t(gp[19] | (gp[20] << 8))) {
+            uint8_t gyroCal[19]{};
+            constexpr uint32_t kGyroScale = 154000u;
+            for (int i = 0; i < 3; i++) {
+                gyroCal[9 + 3 * i + 0] = uint8_t(kGyroScale & 0xFFu);
+                gyroCal[9 + 3 * i + 1] = uint8_t((kGyroScale >> 8) & 0xFFu);
+                gyroCal[9 + 3 * i + 2] = uint8_t((kGyroScale >> 16) & 0xFFu);
+            }
+            gyroCal[18] = 200u;  // 0xC8: reference angular rate (200 deg/s)
+            EepromBlock(0x122c, gyroCal, 19);
+        }
+    }
+
     Impl(Uic& uic, Services& soc, const std::string& dir, const uint8_t* flash, int bootMode, UicKeep& keep) : self(uic), soc(soc), keep(keep), dir(dir), flash(flash) {
         FindVersion();
         if (debug::Value("pad.uic.subparam")) keep.subParam[0] = uint8_t(strtol(debug::Value("pad.uic.subparam"), NULL, 0));
@@ -131,13 +159,18 @@ struct Uic::Impl {
         boot_param = (uint8_t)bootMode;
         FILE *f = fopen((dir + "/uic_eeprom.bin.overlay").c_str(), "rb");
         if (!f) f = fopen((dir + "/uic_eeprom.bin").c_str(), "rb");
-        if (f && fread(eeprom, 1, EE_SIZE, f) == EE_SIZE) { fclose(f); return; }
+        if (f && fread(eeprom, 1, EE_SIZE, f) == EE_SIZE) {
+            fclose(f);
+            EnsureMotionCalibration();
+            return;
+        }
         if (f) fclose(f);
         memset(eeprom, 0xff, EE_SIZE);
         uint8_t board = 0x21;   /* main version 1, sub version 2 */
         uint8_t region = 0x01;  /* USA */
         EepromBlock(0x1200, &board, 1);
         EepromBlock(0x1203, &region, 1);
+        EnsureMotionCalibration();
         EepromSave();
     }
 

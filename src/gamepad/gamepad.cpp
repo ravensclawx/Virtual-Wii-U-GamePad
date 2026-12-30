@@ -583,27 +583,35 @@ void Motion(const int16_t acc[3], const int32_t gyro[3]) {
     for (int i = 0; i < 3; i++) { g_want.acc[i] = acc[i]; g_want.gyro[i] = gyro[i]; }
 }
 
-// STAND-IN, with these ASSUMPTIONS (nothing of the sensors is modelled, and none of this was seen working in a
-// title):
-// - Axes. The raw x, y, z of both sensors are taken as: x towards the person, y to the right, z out of the
-//   screen, all positive. That rests on two things only: lying flat reads +0x1000 on the accelerometer's z, and
-//   a positive rate on the gyroscope's y raised the view in one title (a turn about the axis to the right).
-//   The signs of x and y are not known.
-// - Accelerometer: 0x1000 for 1 g, from the rest value above.
-// - Gyroscope: 155250 for one turn a second. That number is in the settings memory three times (0x1235, after
-//   three small numbers taken to be the zero offsets), and the console's library reports rates in turns a
-//   second; that the number is the reading at one turn a second is a guess. The zero offsets are not added.
+// Maps standard SDL/GamePad sensor frame ([0]=+right, [1]=+out of screen, [2]=+towards player;
+// acc in g where flat face-up = (0, +1, 0), rate in rad/s right-handed) into the real Wii U
+// GamePad 128-byte UIC HID report layout (bytes 15..29) matching UIC EEPROM calibration:
+// - Accelerometer (bytes 15..20, int16 LE, 8192 = 0x2000 counts/g per 0x121E):
+//     acc[0] = +towards (+Z), acc[1] = -right (-X), acc[2] = -out (-Y; flat face-up = -8192).
+// - Gyroscope (bytes 21..29, s24 LE, 154000 counts per 6 * 200 deg/s = 128.333 counts/(deg/s) per 0x122C):
+//     gyro[0] = +roll (+rate[2]), gyro[1] = +pitch (+rate[0]), gyro[2] = +yaw (+rate[1]).
 void MotionSensed(const float acc[3], const float rate[3]) {
-    static const int from[3] = { 2, 0, 1 };            // raw x y z <- the GamePad's towards, right, out
-    constexpr float kPerG = 4096.0f, kPerRadian = 155250.0f / 6.2831853f;
+    constexpr float kPerG = 8192.0f;
+    constexpr float kRadToDeg = 180.0f / 3.14159265358979323846f;
+    constexpr float kPerRad = kRadToDeg * (154000.0f / 1200.0f);  // 7352.958 counts / (rad/s)
+    const float rawAcc[3] = {
+         acc[2] * kPerG,
+        -acc[0] * kPerG,
+        -acc[1] * kPerG,
+    };
+    const float rawGyro[3] = {
+         rate[2] * kPerRad,
+         rate[0] * kPerRad,
+         rate[1] * kPerRad,
+    };
     std::lock_guard<std::mutex> hold(g_lock);
     for (int i = 0; i < 3; i++) {
-        g_want.acc[i] = int16_t(std::clamp(acc[from[i]] * kPerG, -32768.0f, 32767.0f));
-        g_want.gyro[i] = int32_t(std::clamp(rate[from[i]] * kPerRadian, -8388608.0f, 8388607.0f));
+        g_want.acc[i] = int16_t(std::clamp(rawAcc[i], -32768.0f, 32767.0f));
+        g_want.gyro[i] = int32_t(std::clamp(rawGyro[i], -8388608.0f, 8388607.0f));
     }
 }
 void MotionAtRest() {
-    const int16_t acc[3] = { 0, 0, 0x1000 }; const int32_t gyro[3] = { 0, 0, 0 };
+    const int16_t acc[3] = { 0, 0, -0x2000 }; const int32_t gyro[3] = { 0, 0, 0 };
     Motion(acc, gyro);
 }
 

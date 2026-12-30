@@ -38,8 +38,8 @@ struct UicInput {
     bool touch_down = false;
     uint16_t tx = 0, ty = 0;     // where the finger is on the screen, in its pixels (0..853, 0..479); the panel's
                                  // raw reading is worked out from the stored calibration (uic.cpp, TouchRaw)
-    int16_t acc[3] = { 0, 0, 0x1000 };   // accelerometer, raw (at rest, lying flat)
-    int32_t gyro[3] = { 0, 0, 0 };       // gyroscope, raw, 24 bits
+    int16_t acc[3] = { 0, 0, -0x2000 };  // accelerometer raw (z=towards, x=-right, y=-out; flat face-up = -0x2000 on y)
+    int32_t gyro[3] = { 0, 0, 0 };       // gyroscope, raw, 24 bits (roll, pitch, yaw)
 };
 
 // What the UIC keeps in its own memory while the system chip is off or being restarted.

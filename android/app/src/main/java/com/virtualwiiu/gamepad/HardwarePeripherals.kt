@@ -205,8 +205,10 @@ class HostSensorsController(
     }
 
     fun start() {
-        accSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
-        gyroSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
+        // 5000 us = 200 Hz (matches real GamePad's 180 Hz UIC IMU rate, within Android's
+        // non-privileged 200 Hz cap so no HIGH_SAMPLING_RATE_SENSORS permission is needed).
+        accSensor?.let { sensorManager.registerListener(this, it, 5000) }
+        gyroSensor?.let { sensorManager.registerListener(this, it, 5000) }
     }
 
     fun stop() {
@@ -262,11 +264,13 @@ class HostSensorsController(
         val x = event.values[0]
         val y = event.values[1]
         val z = event.values[2]
-        // Remap Android natural portrait sensor frame -> GamePad landscape frame:
-        // GamePad: [0]=+right, [1]=+out of screen, [2]=+toward player
+        // Remap Android device sensor frame -> GamePad landscape frame:
+        // GamePad: [0]=+right, [1]=+out of screen, [2]=+toward player (det = +1 proper rotation)
         val (gx, gy, gz) = when (displayRotation) {
-            Surface.ROTATION_270 -> Triple(y, z, x)
-            else -> Triple(-y, z, -x) // ROTATION_90 (standard landscape)
+            Surface.ROTATION_0 -> Triple(x, z, -y)     // natural-landscape tablet
+            Surface.ROTATION_180 -> Triple(-x, z, y)   // natural-landscape tablet inverted
+            Surface.ROTATION_270 -> Triple(y, z, x)    // phone reverse landscape (USB-C left)
+            else -> Triple(-y, z, -x)                  // phone standard landscape (ROTATION_90, USB-C right)
         }
         when (event.sensor.type) {
             Sensor.TYPE_ACCELEROMETER -> {
