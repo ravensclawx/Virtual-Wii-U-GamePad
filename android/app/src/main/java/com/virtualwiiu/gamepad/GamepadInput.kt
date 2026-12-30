@@ -27,18 +27,62 @@ object GamePadButtons {
 class GamePadInputState(private val bridge: NativeBridge) {
     private var hwButtons = 0
     private var touchButtons = 0
-    private var l3 = false
-    private var r3 = false
-    private var lx = 0f
-    private var ly = 0f
-    private var rx = 0f
-    private var ry = 0f
+    private var hwL3 = false
+    private var hwR3 = false
+    private var touchL3 = false
+    private var touchR3 = false
+    private var hwLx = 0f
+    private var hwLy = 0f
+    private var hwRx = 0f
+    private var hwRy = 0f
+    private var touchLx = 0f
+    private var touchLy = 0f
+    private var touchRx = 0f
+    private var touchRy = 0f
     private var touchDown = false
     private var touchX = 0
     private var touchY = 0
 
     fun setTouchButton(mask: Int, pressed: Boolean) {
         touchButtons = if (pressed) touchButtons or mask else touchButtons and mask.inv()
+        flush()
+    }
+
+    fun setTouchButtonGroup(groupMask: Int, activeMask: Int) {
+        touchButtons = (touchButtons and groupMask.inv()) or (activeMask and groupMask)
+        flush()
+    }
+
+    fun setTouchLeftStick(x: Float, y: Float) {
+        touchLx = x.coerceIn(-1f, 1f)
+        touchLy = y.coerceIn(-1f, 1f)
+        flush()
+    }
+
+    fun setTouchRightStick(x: Float, y: Float) {
+        touchRx = x.coerceIn(-1f, 1f)
+        touchRy = y.coerceIn(-1f, 1f)
+        flush()
+    }
+
+    fun setTouchL3(pressed: Boolean) {
+        touchL3 = pressed
+        flush()
+    }
+
+    fun setTouchR3(pressed: Boolean) {
+        touchR3 = pressed
+        flush()
+    }
+
+    fun clearTouchControls() {
+        touchButtons = 0
+        touchL3 = false
+        touchR3 = false
+        touchLx = 0f
+        touchLy = 0f
+        touchRx = 0f
+        touchRy = 0f
         flush()
     }
 
@@ -74,8 +118,8 @@ class GamePadInputState(private val bridge: NativeBridge) {
             KeyEvent.KEYCODE_BUTTON_START -> setHw(GamePadButtons.PLUS, down)
             KeyEvent.KEYCODE_BUTTON_SELECT -> setHw(GamePadButtons.MINUS, down)
             KeyEvent.KEYCODE_BUTTON_MODE -> setHw(GamePadButtons.HOME, down)
-            KeyEvent.KEYCODE_BUTTON_THUMBL -> { l3 = down; flush() }
-            KeyEvent.KEYCODE_BUTTON_THUMBR -> { r3 = down; flush() }
+            KeyEvent.KEYCODE_BUTTON_THUMBL -> { hwL3 = down; flush() }
+            KeyEvent.KEYCODE_BUTTON_THUMBR -> { hwR3 = down; flush() }
             else -> return false
         }
         return true
@@ -85,10 +129,10 @@ class GamePadInputState(private val bridge: NativeBridge) {
         if ((event.source and InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK) return false
         if (event.action != MotionEvent.ACTION_MOVE) return false
 
-        lx = deadzone(event.getAxisValue(MotionEvent.AXIS_X))
-        ly = -deadzone(event.getAxisValue(MotionEvent.AXIS_Y))
-        rx = deadzone(event.getAxisValue(MotionEvent.AXIS_Z))
-        ry = -deadzone(event.getAxisValue(MotionEvent.AXIS_RZ))
+        hwLx = deadzone(event.getAxisValue(MotionEvent.AXIS_X))
+        hwLy = -deadzone(event.getAxisValue(MotionEvent.AXIS_Y))
+        hwRx = deadzone(event.getAxisValue(MotionEvent.AXIS_Z))
+        hwRy = -deadzone(event.getAxisValue(MotionEvent.AXIS_RZ))
 
         val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
         val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
@@ -119,9 +163,13 @@ class GamePadInputState(private val bridge: NativeBridge) {
     private fun deadzone(v: Float): Float = if (abs(v) < 0.08f) 0f else v.coerceIn(-1f, 1f)
 
     private fun flush() {
+        val lx = (hwLx + touchLx).coerceIn(-1f, 1f)
+        val ly = (hwLy + touchLy).coerceIn(-1f, 1f)
+        val rx = (hwRx + touchRx).coerceIn(-1f, 1f)
+        val ry = (hwRy + touchRy).coerceIn(-1f, 1f)
         bridge.nativeSetInput(
             hwButtons or touchButtons,
-            l3, r3, false,
+            hwL3 || touchL3, hwR3 || touchR3, false,
             lx, ly, rx, ry,
             touchDown, touchX, touchY,
         )

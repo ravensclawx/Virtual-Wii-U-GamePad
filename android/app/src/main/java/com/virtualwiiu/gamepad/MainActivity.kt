@@ -18,24 +18,23 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PowerSettingsNew
@@ -76,9 +75,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -105,7 +102,7 @@ class MainActivity : ComponentActivity() {
     private val showSheetState = mutableStateOf(false)
     private val showSetupState = mutableStateOf(false)
     private val motionEnabledState = mutableStateOf(true)
-    private val touchControlsState = mutableStateOf(false)
+    private val touchControlsState = mutableStateOf(true)
     private val volumeState = mutableFloatStateOf(1f)
 
     private var permissionRequestPending = false
@@ -133,6 +130,10 @@ class MainActivity : ComponentActivity() {
         inputState = GamePadInputState(bridge)
         hostSensors = HostSensorsController(this, bridge)
         frontCamera = FrontCameraController(this, bridge)
+        val prefs = getSharedPreferences("vwug_prefs", MODE_PRIVATE)
+        motionEnabledState.value = prefs.getBoolean("motion_enabled", true)
+        touchControlsState.value = prefs.getBoolean("touch_controls", true)
+        hostSensors.motionEnabled = motionEnabledState.value
         usbWifi = UsbWifiController(this, bridge, fwDir) {
             runOnUiThread { statusState.value = bridge.pollStatus() }
         }
@@ -330,30 +331,34 @@ class MainActivity : ComponentActivity() {
                 .background(Color.Black),
             contentAlignment = Alignment.Center,
         ) {
-            // Authentic 854x480 GamePad touchscreen surface (pure black when Standby/Off)
+            // Always full-height authentic 854x480 GamePad touchscreen surface (pure black in Standby/Off)
             GamePadSurface(
                 modifier = Modifier
                     .fillMaxHeight()
                     .aspectRatio(854f / 480f),
             )
 
-            // Optional minimal side-pillarbox touch controls when playing handheld without a controller
             if (touchControls) {
-                SideTouchControls(Modifier.fillMaxSize())
-            }
-
-            // Quiet Material 3 menu button tucked into the right black margin (never covers the GamePad screen)
-            IconButton(
-                onClick = { showSheet = true },
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(12.dp),
-                colors = IconButtonDefaults.iconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                ),
-            ) {
-                Icon(Icons.Rounded.Tune, contentDescription = "Controls")
+                GamePadTouchOverlay(
+                    inputState = inputState,
+                    onOpenMenu = { showSheet = true },
+                    onPressTv = { bridge.nativePressTv() },
+                )
+            } else {
+                // Quiet Material 3 menu button tucked safely inside the right margin
+                IconButton(
+                    onClick = { showSheet = true },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    colors = IconButtonDefaults.iconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    ),
+                ) {
+                    Icon(Icons.Rounded.Tune, contentDescription = "Controls")
+                }
             }
         }
 
@@ -485,6 +490,8 @@ class MainActivity : ComponentActivity() {
                                 onCheckedChange = {
                                     motionEnabled = it
                                     hostSensors.motionEnabled = it
+                                    getSharedPreferences("vwug_prefs", MODE_PRIVATE).edit()
+                                        .putBoolean("motion_enabled", it).apply()
                                 },
                             )
                         },
@@ -495,7 +502,12 @@ class MainActivity : ComponentActivity() {
                         trailingContent = {
                             Switch(
                                 checked = touchControls,
-                                onCheckedChange = { touchControls = it },
+                                onCheckedChange = {
+                                    touchControls = it
+                                    if (!it) inputState.clearTouchControls()
+                                    getSharedPreferences("vwug_prefs", MODE_PRIVATE).edit()
+                                        .putBoolean("touch_controls", it).apply()
+                                },
                             )
                         },
                     )
@@ -571,84 +583,6 @@ class MainActivity : ComponentActivity() {
                 }
             },
         )
-    }
-
-    @Composable
-    private fun SideTouchControls(modifier: Modifier) {
-        Box(modifier = modifier.padding(horizontal = 10.dp, vertical = 18.dp)) {
-            // Left column: D-Pad + L / ZL / Minus
-            Column(
-                modifier = Modifier.align(Alignment.CenterStart),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PadButton("ZL", GamePadButtons.ZL)
-                    PadButton("L", GamePadButtons.L)
-                }
-                PadButton("▲", GamePadButtons.UP)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PadButton("◀", GamePadButtons.LEFT)
-                    PadButton("▶", GamePadButtons.RIGHT)
-                }
-                PadButton("▼", GamePadButtons.DOWN)
-                PadButton("−", GamePadButtons.MINUS)
-            }
-
-            // Right column: R / ZR + ABXY + Plus / Home
-            Column(
-                modifier = Modifier.align(Alignment.CenterEnd),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PadButton("R", GamePadButtons.R)
-                    PadButton("ZR", GamePadButtons.ZR)
-                }
-                PadButton("X", GamePadButtons.X)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PadButton("Y", GamePadButtons.Y)
-                    PadButton("A", GamePadButtons.A)
-                }
-                PadButton("B", GamePadButtons.B)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PadButton("+", GamePadButtons.PLUS)
-                    PadButton("⌂", GamePadButtons.HOME)
-                }
-            }
-        }
-    }
-
-    @Composable
-    private fun PadButton(label: String, mask: Int) {
-        var pressed by remember { mutableStateOf(false) }
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(
-                    if (pressed) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
-                )
-                .pointerInput(mask) {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
-                        pressed = true
-                        inputState.setTouchButton(mask, true)
-                        waitForUpOrCancellation()
-                        pressed = false
-                        inputState.setTouchButton(mask, false)
-                    }
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                label,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (pressed) MaterialTheme.colorScheme.onPrimaryContainer
-                else MaterialTheme.colorScheme.onSurface,
-            )
-        }
     }
 
     @OptIn(ExperimentalMaterial3Api::class)
