@@ -31,7 +31,6 @@ git -C "$X" apply "$PWD/third_party/x264-drh-mode.patch"
         --enable-pic \
         --disable-cli \
         --disable-opencl \
-        --disable-asm \
         --bit-depth=8
     make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 8)" libx264.a
 )

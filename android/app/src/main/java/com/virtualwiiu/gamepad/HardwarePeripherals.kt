@@ -15,6 +15,8 @@ import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.util.Range
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
@@ -302,7 +304,7 @@ class FrontCameraController(
     private var running = false
     private var sensorOrientation = 270
     private var displayRotation = Surface.ROTATION_90
-    private val rgbxBuf = ByteArray(640 * 480 * 4)
+    private var targetFpsRange: Range<Int>? = null
 
     @Volatile var permitted = false
 
@@ -332,7 +334,11 @@ class FrontCameraController(
             ?: sizes.firstOrNull()
         val capW = chosen?.width ?: 640
         val capH = chosen?.height ?: 480
-        Log.i(TAG, "Opening front camera id=$camId size=${capW}x${capH} sensorOri=$sensorOrientation rot=$displayRotation")
+        // Pick a locked 30 fps AE range if advertised so indoor lighting doesn't drop camera to 15 fps
+        val fpsRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+        targetFpsRange = fpsRanges?.firstOrNull { it.lower == 30 && it.upper == 30 }
+            ?: fpsRanges?.filter { it.upper >= 30 }?.maxByOrNull { it.lower }
+        Log.i(TAG, "Opening front camera id=$camId size=${capW}x${capH} fps=$targetFpsRange sensorOri=$sensorOrientation rot=$displayRotation")
 
         running = true
         val ht = HandlerThread("VWUG-Cam").apply { start() }
@@ -344,8 +350,23 @@ class FrontCameraController(
         reader.setOnImageAvailableListener({ r ->
             val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
             try {
-                yuv420ToRgbx640x480(img, rgbxBuf)
-                bridge.nativeSubmitCameraFrame(rgbxBuf)
+                val dispDeg = when (displayRotation) {
+                    Surface.ROTATION_90 -> 90
+                    Surface.ROTATION_180 -> 180
+                    Surface.ROTATION_270 -> 270
+                    else -> 0
+                }
+                val flip180 = ((sensorOrientation + dispDeg) % 360) == 180
+                val yp = img.planes[0]
+                val up = img.planes[1]
+                val vp = img.planes[2]
+                bridge.nativeSubmitCameraYuv420(
+                    yp.buffer, up.buffer, vp.buffer,
+                    img.width, img.height,
+                    yp.rowStride, up.rowStride, vp.rowStride,
+                    up.pixelStride, vp.pixelStride,
+                    flip180,
+                )
             } finally {
                 img.close()
             }
@@ -363,6 +384,7 @@ class FrontCameraController(
                             captureSession = session
                             val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                                 addTarget(surface)
+                                targetFpsRange?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
                             }
                             session.setRepeatingRequest(req.build(), null, h)
                             Log.i(TAG, "Front camera streaming")
@@ -396,55 +418,6 @@ class FrontCameraController(
         thread?.quitSafely()
         thread = null
         handler = null
-    }
-
-    private fun yuv420ToRgbx640x480(img: android.media.Image, dst: ByteArray) {
-        val srcW = img.width
-        val srcH = img.height
-        val yPlane = img.planes[0]
-        val uPlane = img.planes[1]
-        val vPlane = img.planes[2]
-        val yBuf = yPlane.buffer
-        val uBuf = uPlane.buffer
-        val vBuf = vPlane.buffer
-        val yRow = yPlane.rowStride
-        val uRow = uPlane.rowStride
-        val vRow = vPlane.rowStride
-        val uPix = uPlane.pixelStride
-        val vPix = vPlane.pixelStride
-
-        val dispDeg = when (displayRotation) {
-            Surface.ROTATION_90 -> 90
-            Surface.ROTATION_180 -> 180
-            Surface.ROTATION_270 -> 270
-            else -> 0
-        }
-        // Front camera rotation relative to current landscape display
-        val rot = (sensorOrientation + dispDeg) % 360
-        val flip180 = (rot == 180)
-
-        for (dy in 0 until 480) {
-            val sy0 = (dy * srcH) / 480
-            val sy = if (flip180) (srcH - 1 - sy0) else sy0
-            val uvY = sy shr 1
-            for (dx in 0 until 640) {
-                val sx0 = (dx * srcW) / 640
-                val sx = if (flip180) (srcW - 1 - sx0) else sx0
-                val yv = (yBuf.get(sy * yRow + sx).toInt() and 0xFF) - 16
-                val uvX = sx shr 1
-                val u = (uBuf.get(uvY * uRow + uvX * uPix).toInt() and 0xFF) - 128
-                val v = (vBuf.get(uvY * vRow + uvX * vPix).toInt() and 0xFF) - 128
-                val c = 298 * yv
-                val r = ((c + 409 * v + 128) shr 8).coerceIn(0, 255)
-                val g = ((c - 100 * u - 208 * v + 128) shr 8).coerceIn(0, 255)
-                val b = ((c + 516 * u + 128) shr 8).coerceIn(0, 255)
-                val off = (dy * 640 + dx) * 4
-                dst[off] = r.toByte()
-                dst[off + 1] = g.toByte()
-                dst[off + 2] = b.toByte()
-                dst[off + 3] = 0xFF.toByte()
-            }
-        }
     }
 }
 

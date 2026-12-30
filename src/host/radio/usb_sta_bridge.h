@@ -88,9 +88,11 @@ private:
     std::deque<UsbStaEvent> rxQueue_;
 
     // Dedicated high-priority TX thread so GamePad's ARM926 thread never blocks on USB bulk writes.
+    // Small HID/touch/control packets (hiTxQueue_) always preempt large camera video packets (loTxQueue_).
     std::mutex txMutex_;
     std::condition_variable txCv_;
-    std::deque<std::vector<uint8_t>> txQueue_;
+    std::deque<std::vector<uint8_t>> hiTxQueue_;
+    std::deque<std::vector<uint8_t>> loTxQueue_;
     bool txStop_ = false;
     std::thread txThread_;
 };

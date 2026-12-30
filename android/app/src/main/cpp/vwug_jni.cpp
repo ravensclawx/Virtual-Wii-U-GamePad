@@ -24,6 +24,9 @@
 #include <unistd.h>
 #include <algorithm>
 #include <atomic>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -693,6 +696,122 @@ Java_com_virtualwiiu_gamepad_NativeBridge_nativeSubmitCameraFrame(JNIEnv* env, j
         gamepad::Camera(reinterpret_cast<const uint8_t*>(ptr));
         env->ReleaseByteArrayElements(rgbx640x480, ptr, JNI_ABORT);
     }
+}
+
+JNIEXPORT void JNICALL
+Java_com_virtualwiiu_gamepad_NativeBridge_nativeSubmitCameraYuv420(
+    JNIEnv* env, jobject,
+    jobject yBufObj, jobject uBufObj, jobject vBufObj,
+    jint srcW, jint srcH,
+    jint yRow, jint uRow, jint vRow,
+    jint uPix, jint vPix, jboolean flip180) {
+    if (!yBufObj || !uBufObj || !vBufObj || !gamepad::CameraOn()) return;
+    if (srcW <= 0 || srcH <= 0 || yRow <= 0 || uRow <= 0 || vRow <= 0 || uPix <= 0 || vPix <= 0) return;
+
+    const auto* yBase = static_cast<const uint8_t*>(env->GetDirectBufferAddress(yBufObj));
+    const auto* uBase = static_cast<const uint8_t*>(env->GetDirectBufferAddress(uBufObj));
+    const auto* vBase = static_cast<const uint8_t*>(env->GetDirectBufferAddress(vBufObj));
+    if (!yBase || !uBase || !vBase) return;
+
+    static thread_local std::vector<uint8_t> rgbx(size_t(gamepad::kCameraWidth) * gamepad::kCameraHeight * 4);
+    uint8_t* dst = rgbx.data();
+    const bool flip = (flip180 == JNI_TRUE);
+    constexpr int kDstW = gamepad::kCameraWidth;
+    constexpr int kDstH = gamepad::kCameraHeight;
+
+    auto clamp8 = [](int v) -> uint8_t { return uint8_t(v < 0 ? 0 : (v > 255 ? 255 : v)); };
+
+    // Fast path: exact 640x480 non-flipped (normal landscape on OnePlus 15) with ARM64 NEON
+    if (srcW == kDstW && srcH == kDstH && !flip && (uPix == 1 || uPix == 2) && uPix == vPix) {
+        const bool semiInterleaved = (uPix == 2);
+        for (int y = 0; y < kDstH; y++) {
+            const uint8_t* yr = yBase + size_t(y) * size_t(yRow);
+            const uint8_t* ur = uBase + size_t(y >> 1) * size_t(uRow);
+            const uint8_t* vr = vBase + size_t(y >> 1) * size_t(vRow);
+            uint8_t* out = dst + size_t(y) * size_t(kDstW) * 4;
+            int x = 0;
+#if defined(__aarch64__)
+            const int16x8_t v16 = vdupq_n_s16(16);
+            const int16x8_t v128s16 = vdupq_n_s16(128);
+            const int32x4_t v128s32 = vdupq_n_s32(128);
+            const uint8x8_t v255 = vdup_n_u8(255);
+            for (; x + 8 <= kDstW; x += 8) {
+                const uint8x8_t y8 = vld1_u8(yr + x);
+                uint8x8_t cb8, cr8;
+                if (semiInterleaved) {
+                    const uint8x8_t uRaw = vld1_u8(ur + x);
+                    const uint8x8_t vRaw = vld1_u8(vr + x);
+                    const uint8x8_t u4 = vuzp_u8(uRaw, uRaw).val[0];
+                    const uint8x8_t v4 = vuzp_u8(vRaw, vRaw).val[0];
+                    cb8 = vzip_u8(u4, u4).val[0];
+                    cr8 = vzip_u8(v4, v4).val[0];
+                } else {
+                    uint32_t u4, v4;
+                    std::memcpy(&u4, ur + (x >> 1), 4);
+                    std::memcpy(&v4, vr + (x >> 1), 4);
+                    const uint8x8_t u8 = vreinterpret_u8_u32(vdup_n_u32(u4));
+                    const uint8x8_t v8 = vreinterpret_u8_u32(vdup_n_u32(v4));
+                    cb8 = vzip_u8(u8, u8).val[0];
+                    cr8 = vzip_u8(v8, v8).val[0];
+                }
+                const int16x8_t ys = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(y8)), v16);
+                const int16x8_t ds = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(cb8)), v128s16);
+                const int16x8_t es = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(cr8)), v128s16);
+                const int16x4_t yLo = vget_low_s16(ys), yHi = vget_high_s16(ys);
+                const int16x4_t dLo = vget_low_s16(ds), dHi = vget_high_s16(ds);
+                const int16x4_t eLo = vget_low_s16(es), eHi = vget_high_s16(es);
+                const int32x4_t cLo = vaddq_s32(vmull_n_s16(yLo, 298), v128s32);
+                const int32x4_t cHi = vaddq_s32(vmull_n_s16(yHi, 298), v128s32);
+                const int32x4_t rLo = vshrq_n_s32(vmlal_n_s16(cLo, eLo, 409), 8);
+                const int32x4_t rHi = vshrq_n_s32(vmlal_n_s16(cHi, eHi, 409), 8);
+                const int32x4_t gLo = vshrq_n_s32(vmlal_n_s16(vmlal_n_s16(cLo, dLo, -100), eLo, -208), 8);
+                const int32x4_t gHi = vshrq_n_s32(vmlal_n_s16(vmlal_n_s16(cHi, dHi, -100), eHi, -208), 8);
+                const int32x4_t bLo = vshrq_n_s32(vmlal_n_s16(cLo, dLo, 516), 8);
+                const int32x4_t bHi = vshrq_n_s32(vmlal_n_s16(cHi, dHi, 516), 8);
+                uint8x8x4_t rgba;
+                rgba.val[0] = vqmovun_s16(vcombine_s16(vqmovn_s32(rLo), vqmovn_s32(rHi)));
+                rgba.val[1] = vqmovun_s16(vcombine_s16(vqmovn_s32(gLo), vqmovn_s32(gHi)));
+                rgba.val[2] = vqmovun_s16(vcombine_s16(vqmovn_s32(bLo), vqmovn_s32(bHi)));
+                rgba.val[3] = v255;
+                vst4_u8(out + x * 4, rgba);
+            }
+#endif
+            for (; x < kDstW; x++) {
+                const int yv = int(yr[x]) - 16;
+                const int u = int(ur[(x >> 1) * uPix]) - 128;
+                const int v = int(vr[(x >> 1) * vPix]) - 128;
+                const int c = 298 * yv;
+                out[x * 4 + 0] = clamp8((c + 409 * v + 128) >> 8);
+                out[x * 4 + 1] = clamp8((c - 100 * u - 208 * v + 128) >> 8);
+                out[x * 4 + 2] = clamp8((c + 516 * u + 128) >> 8);
+                out[x * 4 + 3] = 255;
+            }
+        }
+    } else {
+        for (int dy = 0; dy < kDstH; dy++) {
+            const int sy0 = (dy * srcH) / kDstH;
+            const int sy = flip ? (srcH - 1 - sy0) : sy0;
+            const uint8_t* yr = yBase + size_t(sy) * size_t(yRow);
+            const uint8_t* ur = uBase + size_t(sy >> 1) * size_t(uRow);
+            const uint8_t* vr = vBase + size_t(sy >> 1) * size_t(vRow);
+            uint8_t* out = dst + size_t(dy) * size_t(kDstW) * 4;
+            for (int dx = 0; dx < kDstW; dx++) {
+                const int sx0 = (dx * srcW) / kDstW;
+                const int sx = flip ? (srcW - 1 - sx0) : sx0;
+                const int yv = int(yr[sx]) - 16;
+                const int uvx = sx >> 1;
+                const int u = int(ur[uvx * uPix]) - 128;
+                const int v = int(vr[uvx * vPix]) - 128;
+                const int c = 298 * yv;
+                out[dx * 4 + 0] = clamp8((c + 409 * v + 128) >> 8);
+                out[dx * 4 + 1] = clamp8((c - 100 * u - 208 * v + 128) >> 8);
+                out[dx * 4 + 2] = clamp8((c + 516 * u + 128) >> 8);
+                out[dx * 4 + 3] = 255;
+            }
+        }
+    }
+
+    gamepad::Camera(dst);
 }
 
 JNIEXPORT void JNICALL

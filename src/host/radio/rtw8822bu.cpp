@@ -1558,7 +1558,7 @@ bool Rtw8822buDevice::Open(const std::string& firmwareDir, std::string& error) {
     PhyInit();
     // Re-apply RCR, RX filters, and TX retry limit after kMacTable (which resets 0x0608..0x0609 to 0x220E)
     // Accept Mgmt (RXFLTMAP0=0xFFFF), PS-Poll/BAR Control (RXFLTMAP1=0x0480), Data (RXFLTMAP2=0xFFFF)
-    Write16(0x042A, 0x0707u); // REG_RETRY_LIMIT: SRL=7, LRL=7 (low-latency real-time HID/audio budget; avoids HOL stalls)
+    Write16(0x042A, 0x3030u); // REG_RETRY_LIMIT: SRL=48, LRL=48 (full retry budget needed for bidirectional camera + video)
     Write32(REG_SIFS, 0x10100E0Au); // Restore SIFS after kMacTable (5 GHz OFDM SIFS = 16 us)
     // Linux rtw88 RCR: APP_FCS|APP_MIC|APP_ICV|APP_PHYSTS|VHT_DACK|PKTCTL_DLEN|HTC_LOC_CTRL|AB|AM|APM|AAP
     // (Critically: NO BIT_TA_BCN (BIT 11) and NO BIT_CBSSID_BCN (BIT 7), which otherwise drop all AP beacons!)

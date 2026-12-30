@@ -166,9 +166,10 @@ void KeepPace(long long cycles) {
                 lo = 1e18; hi = -1e18; trueHi = -1e18; next = host + 1e6;
             }
         }
-        // On real USB Wi-Fi (`latest == 0`), keep emulated time tightly locked within 35 ms (~2 frames)
-        // of the live Wii U AP TSF clock so a brief host stall never locks in permanent 100+ ms latency.
-        const double maxLagUs = latest ? 200000.0 : 35000.0;
+        // On real USB Wi-Fi (`latest == 0`), keep emulated time locked within 120 ms of the live
+        // Wii U AP TSF clock: tight enough to recover from stalls without false-triggering on
+        // transient 50-80 ms camera encoder initialization spikes.
+        const double maxLagUs = latest ? 200000.0 : 120000.0;
         if (trueBehind > maxLagUs) {
             const uint64_t snap = latest ? latest : at;
             pc.airOff = emu - double(snap);

@@ -116,7 +116,8 @@ bool UsbStaBridge::Start(uint32_t locationId, std::string& error, const std::str
     }
     {
         std::lock_guard<std::mutex> lk(txMutex_);
-        txQueue_.clear();
+        hiTxQueue_.clear();
+        loTxQueue_.clear();
         txStop_ = false;
     }
 
@@ -129,10 +130,15 @@ bool UsbStaBridge::Start(uint32_t locationId, std::string& error, const std::str
             std::vector<uint8_t> pkt;
             {
                 std::unique_lock<std::mutex> lk(txMutex_);
-                txCv_.wait(lk, [this] { return txStop_ || !txQueue_.empty(); });
+                txCv_.wait(lk, [this] { return txStop_ || !hiTxQueue_.empty() || !loTxQueue_.empty(); });
                 if (txStop_) break;
-                pkt = std::move(txQueue_.front());
-                txQueue_.pop_front();
+                if (!hiTxQueue_.empty()) {
+                    pkt = std::move(hiTxQueue_.front());
+                    hiTxQueue_.pop_front();
+                } else {
+                    pkt = std::move(loTxQueue_.front());
+                    loTxQueue_.pop_front();
+                }
             }
             if (!pkt.empty()) staRaw->SendEthernet(pkt.data(), pkt.size());
         }
@@ -152,7 +158,8 @@ void UsbStaBridge::Stop() {
     if (txThread_.joinable()) txThread_.join();
     {
         std::lock_guard<std::mutex> lk(txMutex_);
-        txQueue_.clear();
+        hiTxQueue_.clear();
+        loTxQueue_.clear();
     }
     std::unique_ptr<SoftSta> sta;
     std::unique_ptr<RadioDevice> dev;
@@ -221,7 +228,8 @@ int UsbStaBridge::Join(const uint8_t ownMac[6], const std::string& ssid, const s
     }
     {
         std::lock_guard<std::mutex> lk(txMutex_);
-        txQueue_.clear();
+        hiTxQueue_.clear();
+        loTxQueue_.clear();
     }
     const int rc = sta->Join(ownMac, ssid, key, outBssid, outChannel);
     if (rc == 0) {
@@ -241,7 +249,8 @@ void UsbStaBridge::Leave() {
     if (sta) sta->Leave();
     {
         std::lock_guard<std::mutex> lk(txMutex_);
-        txQueue_.clear();
+        hiTxQueue_.clear();
+        loTxQueue_.clear();
     }
     {
         std::lock_guard<std::mutex> lk(rxMutex_);
@@ -249,12 +258,36 @@ void UsbStaBridge::Leave() {
     }
 }
 
+namespace {
+// Classify by UDP stream port rather than packet length so a short tail packet (<= 512 B) of a
+// multi-packet camera H.264 frame can never preempt earlier 1400 B chunks of the same frame
+// and trigger out-of-order drops / IDR hitches on the Wii U console.
+bool IsWiiUCameraVideoFrame(const uint8_t* eth, size_t len) {
+    if (!eth || len < 42) return false;
+    if (eth[12] != 0x08u || eth[13] != 0x00u) return false; // IPv4
+    const size_t ihl = size_t(eth[14] & 0x0Fu) * 4u;
+    if (ihl < 20u || len < 14u + ihl + 8u) return false;
+    if (eth[23] != 17u) return false; // UDP
+    const uint16_t dstPort = uint16_t((uint16_t(eth[14u + ihl + 2u]) << 8) | eth[14u + ihl + 3u]);
+    return dstPort == 50020u;
+}
+} // namespace
+
 bool UsbStaBridge::SendEthernet(const uint8_t* ethFrame, size_t len) {
     if (!Active() || !ethFrame || len < 14) return false;
+    const bool isCamera = IsWiiUCameraVideoFrame(ethFrame, len);
     {
         std::lock_guard<std::mutex> lk(txMutex_);
-        if (txStop_ || txQueue_.size() >= 64) return false;
-        txQueue_.emplace_back(ethFrame, ethFrame + len);
+        if (txStop_) return false;
+        // Prioritize HID/touch/audio/control frames over camera video bursts while keeping all
+        // packets of the camera UDP stream (port 50020) in strict FIFO order.
+        if (!isCamera) {
+            if (hiTxQueue_.size() >= 256) return false;
+            hiTxQueue_.emplace_back(ethFrame, ethFrame + len);
+        } else {
+            if (loTxQueue_.size() >= 256) return false;
+            loTxQueue_.emplace_back(ethFrame, ethFrame + len);
+        }
     }
     txCv_.notify_one();
     return true;

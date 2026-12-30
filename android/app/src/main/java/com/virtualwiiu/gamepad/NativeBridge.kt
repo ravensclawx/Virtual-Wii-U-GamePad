@@ -121,6 +121,12 @@ class NativeBridge(private val context: Context) {
     external fun nativeSetHostState(battery1to6: Int, chargerIn: Boolean, headphonesIn: Boolean)
     external fun nativeSetMicPermitted(permitted: Boolean)
     external fun nativeSubmitCameraFrame(rgbx640x480: ByteArray)
+    external fun nativeSubmitCameraYuv420(
+        yBuf: java.nio.ByteBuffer, uBuf: java.nio.ByteBuffer, vBuf: java.nio.ByteBuffer,
+        srcW: Int, srcH: Int,
+        yRow: Int, uRow: Int, vRow: Int,
+        uPix: Int, vPix: Int, flip180: Boolean
+    )
     external fun nativeOnNfcTagA(uid: ByteArray, atqa: ByteArray, sak: Byte)
     external fun nativeOnNfcTagF(idm: ByteArray, pmm: ByteArray, systemCode: Int)
     external fun nativeOnNfcTagRemoved()

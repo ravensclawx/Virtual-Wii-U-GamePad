@@ -1017,6 +1017,8 @@ void SoftSta::HandleRxFrame(const uint8_t* frame, size_t len, const RadioRxMeta&
     std::vector<std::vector<uint8_t>> ethFramesOut;
     bool fireLinkLost = false;
     uint64_t beaconTsfOut = 0;
+    uint8_t csaNewCh = 0;
+    uint8_t csaCount = 0;
 
     {
         std::unique_lock<std::mutex> lk(mutex_);
@@ -1042,6 +1044,29 @@ void SoftSta::HandleRxFrame(const uint8_t* frame, size_t len, const RadioRxMeta&
                 rssi_.store(meta.rssi, std::memory_order_relaxed);
                 lastBeaconTime_ = std::chrono::steady_clock::now();
                 beaconTsfOut = tsf;
+                // Parse IEEE 802.11h Channel Switch Announcement (IE 0x25) / Extended CSA (IE 0x3C)
+                // so SoftSTA follows Wii U AP dynamic channel hops seamlessly without disconnecting.
+                for (size_t p = 36; p + 2 <= len; ) {
+                    const uint8_t id = frame[p];
+                    const uint8_t el = frame[p + 1];
+                    if (p + 2 + el > len) break;
+                    if (id == 0x25 && el >= 3) { // CSA: mode(1), newCh(1), count(1)
+                        const uint8_t newCh = frame[p + 3];
+                        const uint8_t cnt = frame[p + 4];
+                        if (newCh >= 36 && newCh <= 177 && newCh != curChannel_.load(std::memory_order_relaxed)) {
+                            csaNewCh = newCh;
+                            csaCount = cnt;
+                        }
+                    } else if (id == 0x3C && el >= 4) { // ECSA: mode(1), opClass(1), newCh(1), count(1)
+                        const uint8_t newCh = frame[p + 4];
+                        const uint8_t cnt = frame[p + 5];
+                        if (newCh >= 36 && newCh <= 177 && newCh != curChannel_.load(std::memory_order_relaxed)) {
+                            csaNewCh = newCh;
+                            csaCount = cnt;
+                        }
+                    }
+                    p += 2 + el;
+                }
             } else if (sub == 11 && forUs && len >= 30 && state_ == State::Authenticating) { // Auth Resp
                 const uint16_t seq = ReadLe16(frame + 26);
                 const uint16_t status = ReadLe16(frame + 28);
@@ -1083,14 +1108,30 @@ void SoftSta::HandleRxFrame(const uint8_t* frame, size_t len, const RadioRxMeta&
                 tsfSynced_.store(false, std::memory_order_release);
                 if (wasAuth) fireLinkLost = true;
                 stateCv_.notify_all();
-            } else if (sub == 13 && forUs && len >= 33) { // Action
+            } else if (sub == 13 && (forUs || isBmc) && len >= 29) { // Action
                 const uint8_t cat = frame[24];
                 const uint8_t act = frame[25];
-                if (cat == 3 && act == 0) { // Block Ack ADDBA Request
+                if (cat == 3 && act == 0 && forUs && len >= 33) { // Block Ack ADDBA Request
                     const uint8_t token = frame[26];
                     const uint16_t paramSet = ReadLe16(frame + 27);
                     const uint8_t tid = uint8_t((paramSet >> 2) & 0x0Fu);
                     SendAddbaRespLocked(token, tid, paramSet);
+                } else if (cat == 0 && act == 4 && len >= 31 && frame[26] == 0x25 && frame[27] >= 3) {
+                    // Spectrum Management: Channel Switch Announcement Action frame
+                    const uint8_t newCh = frame[29];
+                    const uint8_t cnt = frame[30];
+                    if (newCh >= 36 && newCh <= 177 && newCh != curChannel_.load(std::memory_order_relaxed)) {
+                        csaNewCh = newCh;
+                        csaCount = cnt;
+                    }
+                } else if (cat == 4 && act == 4 && len >= 30) {
+                    // Public Action: Extended Channel Switch Announcement
+                    const uint8_t newCh = frame[28];
+                    const uint8_t cnt = frame[29];
+                    if (newCh >= 36 && newCh <= 177 && newCh != curChannel_.load(std::memory_order_relaxed)) {
+                        csaNewCh = newCh;
+                        csaCount = cnt;
+                    }
                 }
             }
         } else if (type == 2 && !toDs && fromDs && (forUs || isBmc)) { // Data (AP -> STA)
@@ -1180,6 +1221,25 @@ void SoftSta::HandleRxFrame(const uint8_t* frame, size_t len, const RadioRxMeta&
         }
     }
 
+    if (csaNewCh != 0 && csaCount <= 1) {
+        RadioDevice* radio = nullptr;
+        uint8_t bw = 20;
+        uint8_t oldCh = curChannel_.load(std::memory_order_relaxed);
+        {
+            std::lock_guard<std::mutex> lk(mutex_);
+            if (state_ == State::Authorized && radio_ && radio_->IsOpen()) {
+                radio = radio_;
+                bw = bwMhz_;
+            }
+        }
+        if (radio && csaNewCh != oldCh) {
+            std::printf("[SoftSTA] CSA: switching 5 GHz channel %u -> %u (%u MHz, count=%u)\n",
+                        oldCh, csaNewCh, bw, csaCount);
+            radio->SetChannel(csaNewCh, bw, 0, /*skipIqk=*/true);
+            curChannel_.store(csaNewCh, std::memory_order_relaxed);
+            lastKnownChannel_.store(csaNewCh, std::memory_order_relaxed);
+        }
+    }
     if (beaconTsfOut && cb_.onBeaconTsf) cb_.onBeaconTsf(beaconTsfOut);
     for (const auto& eth : ethFramesOut) {
         if (cb_.onEthernetRx) cb_.onEthernetRx(eth.data(), eth.size());
@@ -1194,9 +1254,20 @@ bool SoftSta::SendEthernet(const uint8_t* ethFrame, size_t len) {
     const uint8_t* body = ethFrame + 14;
     const size_t bodyLen = len - 14;
 
-    const uint8_t tid = 6;
-    const RadioTxQueue q = RadioTxQueue::Vo;
-    const bool highRate = (ethType != 0x888Eu && ethType != 0x0806u && bodyLen > 512);
+    // Classify by UDP stream port (Wii U camera video = port 50020) rather than packet size so
+    // short tail packets of a multi-packet camera frame stay on the exact same TID (AC_VI, TID 4)
+    // as the preceding 1400-byte chunks and never arrive out of order.
+    bool isCameraVideo = false;
+    if (ethType == 0x0800u && bodyLen >= 28u && body[9] == 17u) {
+        const size_t ihl = size_t(body[0] & 0x0Fu) * 4u;
+        if (ihl >= 20u && bodyLen >= ihl + 8u) {
+            const uint16_t dstPort = ReadBe16(body + ihl + 2u);
+            isCameraVideo = (dstPort == 50020u);
+        }
+    }
+    const bool highRate = isCameraVideo || (ethType != 0x888Eu && ethType != 0x0806u && bodyLen > 512);
+    const uint8_t tid = isCameraVideo ? 4 : 6;
+    const RadioTxQueue q = isCameraVideo ? RadioTxQueue::Vi : RadioTxQueue::Vo;
 
     std::vector<uint8_t> plain(8 + bodyLen);
     std::memcpy(plain.data(), kLlcSnap, 6);

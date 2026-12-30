@@ -47,7 +47,9 @@ bool H264Encoder::Encode(const uint8_t* rgbx, int stride, int kbps, bool key, st
         for (const auto& s : set)
             if (x264_param_parse(&p, s[0], s[1]) < 0) { std::printf("[DRH] video: this x264 does not know %s: it is not the patched build\n", s[0]); return false; }
         p.i_width = kW; p.i_height = kH; p.i_csp = X264_CSP_I420; p.i_fps_num = 60000; p.i_fps_den = 1001;
-        p.rc.i_rc_method = X264_RC_CRF; p.rc.f_rf_constant = 18;
+        // Keep DRH TV/GamePad video at CRF 18, and use CRF 24 for the 640x480 GamePad camera so
+        // noisy real-world phone camera frames don't saturate the 20 MHz 5 GHz uplink with 8 Mbps bursts.
+        p.rc.i_rc_method = X264_RC_CRF; p.rc.f_rf_constant = (kW < 800) ? 24 : 18;
         p.rc.i_vbv_max_bitrate = kbps; p.rc.i_vbv_buffer_size = kbps / 60 > 0 ? kbps / 60 : 1;
         p.i_log_level = X264_LOG_ERROR;
         x264_param_apply_profile(&p, "high");
