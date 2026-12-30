@@ -29,3 +29,12 @@ SUBSYSTEM=="usb", ATTR{idVendor}=="20f4", ATTR{idProduct}=="808a", MODE="0666", 
 SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="b812", MODE="0666", TAG+="uaccess"
 SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="b82c", MODE="0666", TAG+="uaccess"
 SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="b81a", MODE="0666", TAG+="uaccess"
+
+# Physical USB NFC Readers (Sony PaSoRi RC-S380 over libusb)
+SUBSYSTEM=="usb", ATTR{idVendor}=="054c", ATTR{idProduct}=="06c1", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="054c", ATTR{idProduct}=="06c3", MODE="0666", TAG+="uaccess"
+
+# Physical USB Infrared Transceivers (Irdroid / USB Infrared Toy v2 & SigmaTel STIr4200)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="04d8", ATTRS{idProduct}=="fd08", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="04d8", ATTRS{idProduct}=="f58b", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="066f", ATTR{idProduct}=="4200", MODE="0666", TAG+="uaccess"

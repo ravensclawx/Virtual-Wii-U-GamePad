@@ -2,7 +2,7 @@
 // Provides raw IrDA SIR (9600..115200 bps) for physical IrDA peripherals (e.g. Wii Fit U Fit Meter).
 #include "host/ir/usb_ir.h"
 #include "host/platform.h"
-#include <libusb-1.0/libusb.h>
+#include <libusb.h>
 #include <algorithm>
 #include <atomic>
 #include <cstdio>

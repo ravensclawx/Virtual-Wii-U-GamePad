@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Virtual Wii U GamePad
+Comment=Hardware-emulated Wii U GamePad for real Wii U consoles
+Exec=virtual-wii-u-gamepad
+Terminal=false
+Categories=Game;Emulator;
+StartupWMClass=virtual-wii-u-gamepad

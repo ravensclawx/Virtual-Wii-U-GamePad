@@ -1,16 +1,32 @@
-// PC/SC CCID USB NFC reader backend (macOS built-in PCSC.framework, Windows winscard).
+// PC/SC CCID USB NFC reader backend (macOS PCSC.framework, Windows winscard, Linux libpcsclite).
 // Supports ACS ACR122U (PN532 direct transmit), ACR1252U, Sony PaSoRi RC-S300, Identiv uTrust 3700 F,
 // and other standard PC/SC contactless readers for both NFC-A Type 2 (amiibo) and NFC-F FeliCa cards.
 #include "host/nfc/usb_nfc.h"
 #include "host/platform.h"
 
-#if defined(__APPLE__) || defined(_WIN32)
+#if defined(__APPLE__) || defined(_WIN32) || defined(VWUG_HAVE_PCSCLITE)
 #ifdef __APPLE__
 #include <PCSC/winscard.h>
 #include <PCSC/wintypes.h>
-#else
+#elif defined(_WIN32)
 #include <windows.h>
 #include <winscard.h>
+#else
+#include <winscard.h>
+#endif
+
+#ifdef _WIN32
+#define VWUG_SCARD_CONNECT          SCardConnectA
+#define VWUG_SCARD_STATUS           SCardStatusA
+#define VWUG_SCARD_LIST_READERS     SCardListReadersA
+#define VWUG_SCARD_GET_STATUS       SCardGetStatusChangeA
+#define VWUG_SCARD_READERSTATE      SCARD_READERSTATEA
+#else
+#define VWUG_SCARD_CONNECT          SCardConnect
+#define VWUG_SCARD_STATUS           SCardStatus
+#define VWUG_SCARD_LIST_READERS     SCardListReaders
+#define VWUG_SCARD_GET_STATUS       SCardGetStatusChange
+#define VWUG_SCARD_READERSTATE      SCARD_READERSTATE
 #endif
 #include <algorithm>
 #include <atomic>
@@ -175,8 +191,8 @@ private:
 
     bool ConnectAndProbeLocked() {
         DWORD activeProto = 0;
-        const LONG rc = SCardConnect(ctx_, readerName_.c_str(), SCARD_SHARE_SHARED,
-                                     SCARD_PROTOCOL_T0 | SCARD_PROTOCOL_T1, &card_, &activeProto);
+        const LONG rc = VWUG_SCARD_CONNECT(ctx_, readerName_.c_str(), SCARD_SHARE_SHARED,
+                                           SCARD_PROTOCOL_T0 | SCARD_PROTOCOL_T1, &card_, &activeProto);
         if (rc != SCARD_S_SUCCESS) {
             card_ = 0;
             return false;
@@ -191,7 +207,7 @@ private:
         char rname[256] = {};
         DWORD rnameLen = sizeof(rname);
         gamepad::NfcTech tech = gamepad::NfcTech::NfcA_Type2;
-        if (SCardStatus(card_, rname, &rnameLen, &state, &proto, atr, &atrLen) == SCARD_S_SUCCESS) {
+        if (VWUG_SCARD_STATUS(card_, rname, &rnameLen, &state, &proto, atr, &atrLen) == SCARD_S_SUCCESS) {
             tech = DetectTechFromAtr(atr, atrLen);
         }
 
@@ -242,12 +258,12 @@ private:
 
     void PollLoop() {
         host::SetThreadName("NFC-PCSC");
-        SCARD_READERSTATE rs{};
+        VWUG_SCARD_READERSTATE rs{};
         rs.szReader = readerName_.c_str();
         rs.dwCurrentState = SCARD_STATE_UNAWARE;
 
         while (running_.load(std::memory_order_acquire)) {
-            const LONG rc = SCardGetStatusChange(ctx_, 200, &rs, 1);
+            const LONG rc = VWUG_SCARD_GET_STATUS(ctx_, 200, &rs, 1);
             if (!running_.load(std::memory_order_acquire)) break;
             if (static_cast<uint32_t>(rc) == static_cast<uint32_t>(SCARD_E_TIMEOUT)) continue;
             if (rc != SCARD_S_SUCCESS) {
@@ -291,9 +307,9 @@ std::vector<NfcReaderInfo> ListPcscReaders() {
         return out;
     }
     DWORD len = 0;
-    if (SCardListReaders(ctx, nullptr, nullptr, &len) == SCARD_S_SUCCESS && len > 1) {
+    if (VWUG_SCARD_LIST_READERS(ctx, nullptr, nullptr, &len) == SCARD_S_SUCCESS && len > 1) {
         std::vector<char> names(len, '\0');
-        if (SCardListReaders(ctx, nullptr, names.data(), &len) == SCARD_S_SUCCESS) {
+        if (VWUG_SCARD_LIST_READERS(ctx, nullptr, names.data(), &len) == SCARD_S_SUCCESS) {
             for (const char* p = names.data(); *p; p += std::strlen(p) + 1) {
                 NfcReaderInfo info;
                 info.id = std::string("pcsc:") + p;

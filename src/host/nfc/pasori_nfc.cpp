@@ -2,7 +2,7 @@
 // Native raw RF support for both NFC-F FeliCa (Suica, PASMO, ICOCA, etc.) and NFC-A Type 2 (amiibo / NTAG215).
 #include "host/nfc/usb_nfc.h"
 #include "host/platform.h"
-#include <libusb-1.0/libusb.h>
+#include <libusb.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>

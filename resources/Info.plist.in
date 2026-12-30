@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>Virtual Wii U GamePad</string>
+    <key>CFBundleExecutable</key>
+    <string>virtual-wii-u-gamepad</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.virtualwiiu.gamepad</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Virtual Wii U GamePad</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@VWUG_VERSION@</string>
+    <key>CFBundleVersion</key>
+    <string>@VWUG_VERSION@</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.games</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Virtual Wii U GamePad uses your camera when Wii U software activates the GamePad front camera.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Virtual Wii U GamePad uses your microphone when Wii U software activates the GamePad microphone.</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
+</dict>
+</plist>
