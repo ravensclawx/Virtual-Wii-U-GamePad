@@ -31,6 +31,7 @@ class GamePadInputState(private val bridge: NativeBridge) {
     private var hwR3 = false
     private var touchL3 = false
     private var touchR3 = false
+    private var touchPower = false
     private var hwLx = 0f
     private var hwLy = 0f
     private var hwRx = 0f
@@ -75,10 +76,16 @@ class GamePadInputState(private val bridge: NativeBridge) {
         flush()
     }
 
+    fun setTouchPower(pressed: Boolean) {
+        touchPower = pressed
+        flush()
+    }
+
     fun clearTouchControls() {
         touchButtons = 0
         touchL3 = false
         touchR3 = false
+        touchPower = false
         touchLx = 0f
         touchLy = 0f
         touchRx = 0f
@@ -173,7 +180,7 @@ class GamePadInputState(private val bridge: NativeBridge) {
         val ry = (hwRy + touchRy).coerceIn(-1f, 1f)
         bridge.nativeSetInput(
             hwButtons or touchButtons,
-            hwL3 || touchL3, hwR3 || touchR3, false,
+            hwL3 || touchL3, hwR3 || touchR3, touchPower,
             lx, ly, rx, ry,
             touchDown, touchX, touchY,
         )

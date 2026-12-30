@@ -406,11 +406,15 @@ void Thread() {
     }
     long long cyc = 0, tvHeldUntil = 0, flashAt = 0;
     double lastLedUs = HostMicroseconds();
+    double powerHeldMs = 0.0;
+    double powerOffLockoutMs = 0.0;
+    bool wasPoweredOff = g_on->uic.poweredOff;
     bool blanked = false;
     bool usbWakeArmed = false;
     while (!g_stop.load()) {
         const double nowLedUs = HostMicroseconds();
-        g_uicKeep.leds.Tick((nowLedUs - lastLedUs) * 1e-3);
+        const double dtMs = (nowLedUs - lastLedUs) * 1e-3;
+        g_uicKeep.leds.Tick(dtMs);
         lastLedUs = nowLedUs;
         Uic& uic = g_on->uic;
         { std::lock_guard<std::mutex> hold(g_lock); uic.input = g_want; }
@@ -430,6 +434,15 @@ void Thread() {
             g_on->nfc.SetDevice(g_nfcDevice);
         }
         if (uic.poweredOff) {
+            if (!wasPoweredOff) {
+                // Entering Off/Standby from Running (via LVC_ UIC 0x01 or 4 s force-off):
+                // require full release of POWER plus a short debounce before booting again.
+                g_powerReleased = false;
+                powerOffLockoutMs = 800.0;
+            }
+            wasPoweredOff = true;
+            powerHeldMs = 0.0;
+            if (powerOffLockoutMs > 0.0) powerOffLockoutMs = std::max(0.0, powerOffLockoutMs - dtMs);
             // Off: nothing runs until POWER is pressed anew, or, in stand-by, until the Wi-Fi chip's filter lets
             // a wake packet from the console through (uic.h says which mode the UIC then starts).
             auto start = [&](int mode, uint8_t param) {
@@ -441,7 +454,7 @@ void Thread() {
             };
             const bool standby = g_uicKeep.standby;
             if (!(uic.input.power_status & 0x02)) g_powerReleased = true;
-            else if (g_powerReleased && uic.rebootRequest < 0) start(standby ? Uic::kModeStandalone : Uic::kModeNormal, standby ? 1 : 0);
+            else if (g_powerReleased && powerOffLockoutMs <= 0.0 && uic.rebootRequest < 0) start(standby ? Uic::kModeStandalone : Uic::kModeNormal, standby ? 1 : 0);
             uint8_t own[6], from[6], wkey[16] = {}, lastCh = 36, m[600];
             const bool hasFilter = g_on->soc.Radio().WakeFilter(own, from, wkey, &lastCh);
             const bool listening = g_uicKeep.standby && uic.rebootRequest < 0 && hasFilter;
@@ -468,6 +481,25 @@ void Thread() {
             PublishStatus(true, standby, usbWakeArmed, lastCh, hasFilter);
             NapMicroseconds(2000);
         } else {
+            wasPoweredOff = false;
+            powerOffLockoutMs = 0.0;
+            // Real STM8 UIC hardware cuts power if POWER is held continuously for ~4 s
+            // (after being released once since boot), even if LVC_ is disconnected or stuck.
+            if (!(uic.input.power_status & 0x02)) {
+                g_powerReleased = true;
+                powerHeldMs = 0.0;
+            } else if (g_powerReleased) {
+                powerHeldMs += dtMs;
+                if (powerHeldMs >= 4000.0) {
+                    std::fprintf(stderr, "[gamepad] UIC 4 s power hold -> force power off\n");
+                    uic.poweredOff = true;
+                    g_uicKeep.standby = false;
+                    g_powerReleased = false;
+                    powerOffLockoutMs = 800.0;
+                    powerHeldMs = 0.0;
+                    continue;
+                }
+            }
             if (usbWakeArmed) {
                 host::radio::UsbStaBridge::Instance().StopWakeListen();
                 usbWakeArmed = false;

@@ -3,6 +3,7 @@ package com.virtualwiiu.gamepad
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Outline
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
@@ -10,6 +11,8 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
+import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -31,6 +34,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PowerSettingsNew
@@ -50,7 +54,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -68,13 +71,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import kotlin.math.roundToInt
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -96,10 +100,7 @@ class MainActivity : ComponentActivity() {
     private val hasFirmwareState = mutableStateOf(false)
     private val showSheetState = mutableStateOf(false)
     private val showSetupState = mutableStateOf(false)
-    private val motionEnabledState = mutableStateOf(true)
-    private val opacityState = mutableFloatStateOf(.42f)
     private val touchControlsState = mutableStateOf(true)
-    private val volumeState = mutableFloatStateOf(1f)
 
     private var permissionRequestPending = false
 
@@ -127,10 +128,7 @@ class MainActivity : ComponentActivity() {
         hostSensors = HostSensorsController(this, bridge)
         frontCamera = FrontCameraController(this, bridge)
         val prefs = getSharedPreferences("vwug_prefs", MODE_PRIVATE)
-        motionEnabledState.value = prefs.getBoolean("motion_enabled", true)
-        opacityState.floatValue = prefs.getFloat("touch_opacity", .42f).coerceIn(.15f, 1f)
         touchControlsState.value = prefs.getBoolean("touch_controls", true)
-        hostSensors.motionEnabled = motionEnabledState.value
         usbWifi = UsbWifiController(this, bridge, fwDir) {
             runOnUiThread { statusState.value = bridge.pollStatus() }
         }
@@ -210,16 +208,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP && event.action == KeyEvent.ACTION_DOWN) {
-            volumeState.floatValue = (volumeState.floatValue + 0.08f).coerceIn(0f, 1f)
-            bridge.nativeSetVolume((volumeState.floatValue * 255f).toInt())
-            return true
-        }
-        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && event.action == KeyEvent.ACTION_DOWN) {
-            volumeState.floatValue = (volumeState.floatValue - 0.08f).coerceIn(0f, 1f)
-            bridge.nativeSetVolume((volumeState.floatValue * 255f).toInt())
-            return true
-        }
         if (inputState.onKeyEvent(event)) return true
         return super.dispatchKeyEvent(event)
     }
@@ -230,7 +218,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startGamePad() {
-        bridge.nativeSetVolume((volumeState.floatValue * 255f).toInt())
+        bridge.nativeSetVolume(255)
         bridge.nativeStart(dataDir, true)
     }
 
@@ -275,10 +263,7 @@ class MainActivity : ComponentActivity() {
         val hasFirmware by hasFirmwareState
         var showSheet by showSheetState
         var showSetup by showSetupState
-        var motionEnabled by motionEnabledState
-        var opacity by opacityState
         var touchControls by touchControlsState
-        var volume by volumeState
         var homeLed by remember { mutableFloatStateOf(0f) }
         var batteryLed by remember { mutableIntStateOf(0) }
 
@@ -342,12 +327,11 @@ class MainActivity : ComponentActivity() {
             inputState = inputState,
             showControls = touchControls,
             acceptTouch = acceptTouch,
-            opacity = opacity,
             homeLed = homeLed,
             batteryLed = batteryLed,
             onOpenMenu = { showSheet = true },
+            onPressSync = { bridge.nativePressSync() },
             onPressTv = { bridge.nativePressTv() },
-            onPressPower = { bridge.nativePressPower() },
         ) { screenMod ->
             GamePadSurface(
                 acceptTouch = acceptTouch,
@@ -368,57 +352,55 @@ class MainActivity : ComponentActivity() {
                         .padding(horizontal = 20.dp)
                         .padding(bottom = 28.dp),
                 ) {
-                    // The 3 real physical GamePad buttons
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        FilledTonalButton(
-                            onClick = {
-                                bridge.nativePressPower()
-                                showSheet = false
-                            },
-                            enabled = hasFirmware,
-                            modifier = Modifier.weight(1f),
+                    if (!touchControls) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Power")
+                            FilledTonalButton(
+                                onClick = {
+                                    bridge.nativePressPower()
+                                    showSheet = false
+                                },
+                                enabled = hasFirmware,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Power")
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    bridge.nativePressSync()
+                                    showSheet = false
+                                },
+                                enabled = hasFirmware,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Sync")
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    bridge.nativePressTv()
+                                    showSheet = false
+                                },
+                                enabled = hasFirmware,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Tv, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("TV")
+                            }
                         }
-                        FilledTonalButton(
-                            onClick = {
-                                bridge.nativePressSync()
-                                showSheet = false
-                            },
-                            enabled = hasFirmware,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Sync")
-                        }
-                        FilledTonalButton(
-                            onClick = {
-                                bridge.nativePressTv()
-                                showSheet = false
-                            },
-                            enabled = hasFirmware,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.Rounded.Tv, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("TV")
-                        }
+
+                        Spacer(Modifier.height(16.dp))
+                        HorizontalDivider()
                     }
 
-                    Spacer(Modifier.height(16.dp))
-                    HorizontalDivider()
-
-                    // Wireless adapter status
                     val wifiSummary = when {
-                        status.wifiLinked -> "${status.wifiAdapter} · Ch ${status.wifiChannel}"
-                        status.wifiActive && status.wakeListening -> "${status.wifiAdapter} · Standby (Ch ${status.wakeChannel})"
-                        status.wifiActive -> status.wifiAdapter.ifEmpty { "Ready" }
+                        status.wifiActive -> status.wifiAdapter.ifEmpty { "Connected" }
                         status.wifiError.isNotEmpty() -> status.wifiError
                         else -> "Not connected"
                     }
@@ -436,59 +418,6 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                     )
-
-                    // Volume slider
-                    ListItem(
-                        colors = transparentItem,
-                        headlineContent = { Text("Volume") },
-                        supportingContent = {
-                            Slider(
-                                value = volume,
-                                onValueChange = {
-                                    volume = it
-                                    bridge.nativeSetVolume((it * 255f).toInt())
-                                },
-                            )
-                        },
-                    )
-
-                    // Built-in peripherals
-                    val nfcSummary = when {
-                        !bridge.hasNfc -> "Unavailable"
-                        !bridge.nfcEnabled -> "Off in Android Settings"
-                        status.nfcDiscovering -> "Scanning"
-                        else -> "Ready"
-                    }
-                    ListItem(
-                        colors = transparentItem,
-                        headlineContent = { Text("NFC") },
-                        trailingContent = { Text(nfcSummary, color = MaterialTheme.colorScheme.onSurfaceVariant) },
-                    )
-                    ListItem(
-                        colors = transparentItem,
-                        headlineContent = { Text("Infrared") },
-                        trailingContent = {
-                            Text(
-                                if (bridge.hasIrBlaster) "Ready" else "Unavailable",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        },
-                    )
-                    ListItem(
-                        colors = transparentItem,
-                        headlineContent = { Text("Motion") },
-                        trailingContent = {
-                            Switch(
-                                checked = motionEnabled,
-                                onCheckedChange = {
-                                    motionEnabled = it
-                                    hostSensors.motionEnabled = it
-                                    getSharedPreferences("vwug_prefs", MODE_PRIVATE).edit()
-                                        .putBoolean("motion_enabled", it).apply()
-                                },
-                            )
-                        },
-                    )
                     ListItem(
                         colors = transparentItem,
                         headlineContent = { Text("Touch Controls") },
@@ -504,26 +433,6 @@ class MainActivity : ComponentActivity() {
                             )
                         },
                     )
-
-                    if (touchControls) {
-                        ListItem(
-                            colors = transparentItem,
-                            headlineContent = { Text("Opacity") },
-                            trailingContent = { Text("${(opacity * 100).roundToInt()}%") },
-                            supportingContent = {
-                                Slider(
-                                    value = opacity,
-                                    valueRange = .15f..1f,
-                                    onValueChange = { opacity = it },
-                                    onValueChangeFinished = {
-                                        getSharedPreferences("vwug_prefs", MODE_PRIVATE).edit()
-                                            .putFloat("touch_opacity", opacity).apply()
-                                    },
-                                )
-                            },
-                        )
-                    }
-                    HorizontalDivider()
                     ListItem(
                         colors = transparentItem,
                         headlineContent = { Text("Firmware") },
@@ -556,11 +465,21 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun GamePadSurface(modifier: Modifier, acceptTouch: Boolean) {
-        Box(modifier) {
+        val cornerRadius = 10.dp
+        val cornerRadiusPx = with(LocalDensity.current) { cornerRadius.toPx() }
+        Box(modifier.clip(RoundedCornerShape(cornerRadius))) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     SurfaceView(ctx).apply {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            outlineProvider = object : ViewOutlineProvider() {
+                                override fun getOutline(view: View, outline: Outline) {
+                                    outline.setRoundRect(0, 0, view.width, view.height, cornerRadiusPx)
+                                }
+                            }
+                            clipToOutline = true
+                        }
                         holder.addCallback(object : SurfaceHolder.Callback {
                             override fun surfaceCreated(h: SurfaceHolder) {
                                 applyPreferredSurfaceRate(h.surface)

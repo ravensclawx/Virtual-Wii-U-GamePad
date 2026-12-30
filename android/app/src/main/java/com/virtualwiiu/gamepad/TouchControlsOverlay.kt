@@ -50,15 +50,14 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
@@ -76,132 +75,53 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlin.math.min
-import kotlin.math.sqrt
 
 private const val DPAD_MASK =
     GamePadButtons.UP or GamePadButtons.DOWN or GamePadButtons.LEFT or GamePadButtons.RIGHT
 private const val ABXY_MASK =
     GamePadButtons.A or GamePadButtons.B or GamePadButtons.X or GamePadButtons.Y
 
-private val shell = Brush.verticalGradient(
-    0f to Color(0xFF282A2E), 0.13f to Color(0xFF191B1E),
-    0.62f to Color(0xFF101114), 1f to Color(0xFF08090B),
-)
-private val rim = Brush.verticalGradient(listOf(Color(0xFF858990), Color(0xFF42454B), Color(0xFF272A30)))
-private val molded = Brush.verticalGradient(
-    0f to Color(0xFF52555B), 0.16f to Color(0xFF36393E),
-    0.58f to Color(0xFF222428), 1f to Color(0xFF17191D),
-)
-private val gloss = Brush.verticalGradient(
-    0f to Color(0xFF696D73), 0.22f to Color(0xFF3C4046),
-    0.55f to Color(0xFF1B1D21), 0.86f to Color(0xFF111215), 1f to Color(0xFF292C30),
-)
-private val recess = Brush.verticalGradient(listOf(Color(0xFF030405), Color(0xFF373A3F)))
-private val homeRingUnlit = Color(0xFF747474)
 private val homeBlueLit = Color(0xFF22C3FF)
 private val tvCyan = Color(0xFF5EC6FF)
 private val powerRed = Color(0xFFF23E35)
-private val silkscreenWhite = Color(0xFFE5E8EE)
-private val depressed = Brush.verticalGradient(
-    0f to Color(0xFF080808), 0.4f to Color(0xFF161616), 1f to Color(0xFF282828),
-)
+private val outlineWidth = 1.2.dp
 
-private class OverlayStyle(opacity: Float, val enabled: Boolean) {
-    // Fade each finished control as a unit so its layers retain their contrast.
-    val alpha = sqrt(opacity.coerceIn(0.15f, 1f))
-    val idleInk = Color(0xFFF5F6FA)
-    val activeInk = Color(0xFFCCCCCC)
+private fun controlFill(pressed: Boolean) = Color.White.copy(alpha = if (pressed) 0.21f else 0.06f)
+private fun controlOutline(pressed: Boolean) = Color.White.copy(alpha = if (pressed) 0.82f else 0.36f)
+
+private class OverlayStyle(val enabled: Boolean) {
+    val alpha = 1f
 }
 
-private fun Modifier.cap(shape: RoundedCornerShape, pressed: Boolean, face: Brush = molded) =
-    background(Color.Black, shape)
-        .scale(if (pressed) 0.95f else 1f)
-        .padding(1.15.dp)
-        .background(if (pressed) depressed else face, shape)
-        .border(0.85.dp, if (pressed) recess else rim, shape)
-
-// Extend the surround into the reserved gutter. Never clip the SurfaceView or its input layer.
-private fun Modifier.bezel(gutter: Dp) = drawBehind {
-    val edge = gutter.toPx()
-    fun step(depth: Float, brush: Brush) {
-        val d = depth * edge
-        drawRoundRect(brush, Offset(-d, -d), Size(size.width + 2 * d, size.height + 2 * d), CornerRadius(d))
-    }
-    step(1f, recess)
-    step(0.84f, Brush.verticalGradient(listOf(Color(0xFF494949), Color(0xFF242424))))
-    step(0.52f, Brush.verticalGradient(listOf(Color.Black, Color(0xFF101010))))
-    drawRect(Color.Black)
-}
-
-@Composable
-private fun CameraBar(height: Dp, alpha: Float) {
-    Canvas(Modifier.size(height * 8.4f, height).alpha(alpha)) {
-        val h = size.height
-        val radius = CornerRadius(h / 2)
-        drawRoundRect(recess, cornerRadius = radius)
-        val inset = h * 0.06f
-        drawRoundRect(
-            Brush.verticalGradient(
-                0f to Color.Black, 0.35f to Color(0xFF101010),
-                0.85f to Color(0xFF212121), 1f to Color.Black,
-            ),
-            Offset(inset, inset), Size(size.width - 2 * inset, h - 2 * inset), radius,
+private fun Modifier.cap(shape: RoundedCornerShape, pressed: Boolean, homeLed: Float = 0f) =
+    scale(if (pressed) 0.95f else 1f)
+        .background(controlFill(pressed), shape)
+        .border(
+            if (homeLed > 0f) 2.dp else outlineWidth,
+            if (homeLed > 0f) homeBlueLit.copy(alpha = homeLed) else controlOutline(pressed),
+            shape,
         )
-        drawCircle(Color.Black, h * 0.43f)
-        drawCircle(rim, h * 0.36f)
-        drawCircle(Color(0xFF161616), h * 0.29f)
-        drawCircle(recess, h * 0.23f)
-        drawCircle(Color.Black, h * 0.14f)
-        drawCircle(Color.White.copy(alpha = 0.68f), h * 0.055f, center - Offset(h * 0.09f, h * 0.1f))
-    }
-}
 
 @Composable
-private fun NfcMark(unit: Dp, alpha: Float) {
-    Canvas(Modifier.size(unit * 34f, unit * 23f).alpha(alpha)) {
-        val d = size.width / 60f
-        val stroke = Stroke(2.4f * d, cap = StrokeCap.Round)
-        drawRoundRect(silkscreenWhite, Offset(2 * d, 7 * d), Size(50 * d, 31 * d), CornerRadius(4 * d), style = stroke)
-        drawPath(
-            Path().apply {
-                moveTo(6 * d, 2 * d)
-                lineTo(49 * d, 2 * d)
-                quadraticTo(58 * d, 2 * d, 58 * d, 11 * d)
-                lineTo(58 * d, 34 * d)
-            },
-            silkscreenWhite, style = Stroke(1.6f * d, cap = StrokeCap.Round),
-        )
-    }
-}
-
-@Composable
-private fun SpeakerSlot(unit: Dp, alpha: Float) {
-    Canvas(Modifier.size(unit * 17f, unit * 8f).alpha(alpha)) {
-        val h = size.height
-        val inset = h * 0.12f
-        drawRoundRect(recess, cornerRadius = CornerRadius(h / 2))
-        drawRoundRect(Color.Black, Offset(inset, inset), Size(size.width - inset * 2, h - inset * 2), CornerRadius(h / 2))
-        val pitch = size.width / 14f
-        for (row in -1..1) {
-            for (col in -5..5) {
-                val point = center + Offset((col + 0.5f * abs(row)) * pitch, row * pitch)
-                drawCircle(Color(0xFF404040), pitch * 0.29f, point)
-            }
-        }
-    }
-}
-
-@Composable
-private fun BezelCell(unit: Dp, alpha: Float, label: String = "", content: @Composable () -> Unit) {
-    Column(Modifier.width(unit * 42f), horizontalAlignment = Alignment.CenterHorizontally) {
+private fun BottomCell(
+    unit: Dp,
+    alpha: Float,
+    label: String = "",
+    width: Dp = unit * 42f,
+    content: @Composable () -> Unit,
+) {
+    Column(Modifier.width(width), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.height(unit * 30f), contentAlignment = Alignment.Center) { content() }
-        if (label.isNotEmpty()) SilkscreenLabel(label, unit, alpha)
+        if (label.isNotEmpty()) {
+            Spacer(Modifier.height(unit * 4.5f))
+            SilkscreenLabel(label, unit, alpha)
+        }
     }
 }
 
 /**
  * Full-screen layout container for the GamePad screen and optional on-screen controls:
- * - When [showControls] is false: full-height 854x480 screen with a single quiet top-right Controls button.
+ * - When [showControls] is false: largest uncropped 854x480 screen with a single quiet top-right Controls button.
  * - When [showControls] is true: shrinks the 854x480 screen just enough so EVERY pixel of the
  *   Wii U touchscreen (all 4 corners, top bar, and bottom dock) is 100% unobstructed and tappable,
  *   while keeping the left/right control columns compact so the screen stays as large as possible.
@@ -211,16 +131,16 @@ fun GamePadViewport(
     inputState: GamePadInputState,
     showControls: Boolean,
     onOpenMenu: () -> Unit,
+    onPressSync: () -> Unit,
     onPressTv: () -> Unit,
-    onPressPower: () -> Unit,
     modifier: Modifier = Modifier,
-    opacity: Float = 0.42f,
     acceptTouch: Boolean = true,
     homeLed: Float = 0f,
     batteryLed: Int = 0,
     screenContent: @Composable (Modifier) -> Unit,
 ) {
-    val style = remember(opacity, acceptTouch) { OverlayStyle(opacity, acceptTouch) }
+    val style = remember(acceptTouch) { OverlayStyle(acceptTouch) }
+    val aspect = 854f / 480f
     val density = LocalDensity.current
     val cutout = WindowInsets.displayCutout
     // Static hardware cutout clearance only — never reacts to transient status/nav bars or modal sheets,
@@ -241,11 +161,8 @@ fun GamePadViewport(
                     .background(Color.Black),
                 contentAlignment = Alignment.Center,
             ) {
-                screenContent(
-                    Modifier
-                        .fillMaxHeight()
-                        .aspectRatio(854f / 480f),
-                )
+                // Use full height on wide phones and fit the width on narrower tablets.
+                screenContent(Modifier.aspectRatio(aspect, matchHeightConstraintsFirst = true))
                 OverlayButton(
                     label = "Controls",
                     width = 40.dp,
@@ -264,7 +181,7 @@ fun GamePadViewport(
         BoxWithConstraints(
             modifier
                 .fillMaxSize()
-                .background(shell)
+                .background(Color.Black)
                 .padding(start = leftPad, end = rightPad, top = topPad, bottom = bottomPad),
         ) {
             // Compact proportional unit so side columns stay slim (~106 dp on a typical phone)
@@ -276,18 +193,15 @@ fun GamePadViewport(
             val stickSize = u * 76f
             val dpadSize = u * 94f
             val abxySize = u * 96f
-            val bezelBtn = u * 24f
+            val bottomButton = u * 24f
             val homeSize = u * 29f
-            val bezelRowH = u * 41f
-            val cameraH = minOf(u * 11f, 13.dp)
-            val cameraGap = u * 8f
-            val bottomGap = u * 10f
-            val gutter = u * 5f
-            val aspect = 854f / 480f
-            // Leave two units for independent pixel rounding of the five stacked children.
+            val bottomRowHeight = u * 45f
+            val bottomGap = u * 8f
+            // Leave two units for independent pixel rounding of the three stacked children.
+            // The rollable face-button hit circles extend slightly beyond the visible diamond.
             val screenWidth = minOf(
-                maxWidth - (colW + gutter) * 2f,
-                (maxHeight - cameraH - cameraGap - bottomGap - bezelRowH - u * 2f) * aspect,
+                maxWidth - (colW + u * 3f) * 2f,
+                (maxHeight - bottomGap - bottomRowHeight - u * 2f) * aspect,
             )
             val groupGap = u * 7f
 
@@ -341,11 +255,9 @@ fun GamePadViewport(
                         style = style,
                         onMaskChange = { inputState.setTouchButtonGroup(DPAD_MASK, it) },
                     )
-                    Spacer(Modifier.height(u * 26f))
-                    NfcMark(u, style.alpha)
                 }
 
-                // ---- CENTER: 100% Unobstructed 854x480 Screen + Authentic Wii U Bottom Bezel ----
+                // Keep the video and bottom row centered between equally wide control columns.
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -353,34 +265,22 @@ fun GamePadViewport(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    CameraBar(cameraH, style.alpha)
-                    Spacer(Modifier.height(cameraGap))
-                    Box(
-                        Modifier
-                            .width(screenWidth)
-                            .aspectRatio(aspect)
-                            .bezel(gutter),
-                    ) {
+                    Box(Modifier.width(screenWidth).aspectRatio(aspect)) {
                         screenContent(Modifier.fillMaxSize())
                     }
 
                     Spacer(Modifier.height(bottomGap))
-                    Box(Modifier.width(screenWidth).height(bezelRowH)) {
+                    Box(Modifier.width(screenWidth).height(bottomRowHeight)) {
                         Row(Modifier.align(Alignment.TopStart)) {
-                            BezelCell(u, style.alpha) { SpeakerSlot(u, style.alpha) }
-                            BezelCell(u, style.alpha) {
-                                OverlayButton("Controls", bezelBtn, bezelBtn, CircleShape, style, onClick = onOpenMenu)
+                            BottomCell(u, style.alpha) {
+                                OverlayButton("Controls", bottomButton, bottomButton, CircleShape, style, onClick = onOpenMenu)
+                            }
+                            BottomCell(u, style.alpha, "SYNC", width = u * 28f) {
+                                SyncDotButton(size = u * 9.5f, hitSize = u * 28f, style = style, onClick = onPressSync)
                             }
                         }
-                        // Balance MIC with an empty cell so HOME stays on the camera axis.
-                        Row(Modifier.align(Alignment.TopCenter).padding(end = u * 42f)) {
-                            BezelCell(u, style.alpha, "MIC") {
-                                Canvas(Modifier.size(u * 4f).alpha(style.alpha)) {
-                                    drawCircle(recess)
-                                    drawCircle(Color.Black, size.minDimension * 0.34f)
-                                }
-                            }
-                            BezelCell(u, style.alpha, "HOME") {
+                        Box(Modifier.align(Alignment.TopCenter)) {
+                            BottomCell(u, style.alpha, "HOME") {
                                 OverlayButton(
                                     "HOME", homeSize, homeSize, CircleShape, style, homeLed = homeLed,
                                     onChange = { inputState.setTouchButton(GamePadButtons.HOME, it) },
@@ -388,22 +288,22 @@ fun GamePadViewport(
                             }
                         }
                         Row(Modifier.align(Alignment.TopEnd)) {
-                            BezelCell(u, style.alpha, "BATTERY") {
+                            BottomCell(u, style.alpha, "BATTERY") {
                                 BatteryLedIndicator(batteryLed, u, style.alpha)
                             }
-                            BezelCell(u, style.alpha, "CONTROL") {
+                            BottomCell(u, style.alpha, "CONTROL") {
                                 OverlayButton(
-                                    "TV", u * 27f, u * 22f, RoundedCornerShape(5.dp), style,
+                                    "TV", bottomButton, bottomButton, RoundedCornerShape(5.dp), style,
                                     glyphTint = tvCyan, onClick = onPressTv,
                                 )
                             }
-                            BezelCell(u, style.alpha, "POWER") {
+                            BottomCell(u, style.alpha, "POWER") {
                                 OverlayButton(
-                                    "Power", bezelBtn, bezelBtn, CircleShape, style,
-                                    glyphTint = powerRed, onClick = onPressPower,
+                                    "Power", bottomButton, bottomButton, CircleShape, style,
+                                    glyphTint = powerRed,
+                                    onChange = { inputState.setTouchPower(it) },
                                 )
                             }
-                            BezelCell(u, style.alpha) { SpeakerSlot(u, style.alpha) }
                         }
                     }
                 }
@@ -455,7 +355,7 @@ fun GamePadViewport(
                         onMaskChange = { inputState.setTouchButtonGroup(ABXY_MASK, it) },
                     )
 
-                    Spacer(Modifier.height(u * 7f))
+                    Spacer(Modifier.height(u * 17f))
 
                     // Authentic Wii U GamePad placement: + (START) stacked above - (SELECT)
                     // slightly offset inward toward the screen edge, with crisp white labels below.
@@ -522,7 +422,7 @@ private fun Modifier.contacts(
 private fun SilkscreenLabel(text: String, unit: Dp, alpha: Float) {
     Text(
         text = text,
-        color = silkscreenWhite.copy(alpha = alpha),
+        color = Color.White.copy(alpha = alpha),
         fontSize = with(LocalDensity.current) { (unit * 6.8f).toSp() },
         fontWeight = FontWeight.Medium,
         letterSpacing = with(LocalDensity.current) { (unit * 0.22f).toSp() },
@@ -564,46 +464,61 @@ private fun BatteryLedIndicator(mode: Int, unit: Dp, alpha: Float) {
         5 -> Color(0xFFFF8C00)    // Wii U Charging Amber (PB2)
         else -> Color.Transparent
     }
-    val lit = mode != 0
-    val ledIntensity = if (lit) blink else 0f
-
-    Canvas(
-        modifier = Modifier
-            .size(unit * 14f)
-            .alpha(if (lit) 1f else alpha),
-    ) {
-        val dotR = size.minDimension * 0.23f
-        if (lit && ledIntensity > 0.05f) {
-            // Soft LED diffuser bloom
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        ledColor.copy(alpha = 0.72f * ledIntensity),
-                        ledColor.copy(alpha = 0.20f * ledIntensity),
-                        Color.Transparent,
-                    ),
-                    center = center,
-                    radius = size.minDimension * 0.62f,
-                ),
-                radius = size.minDimension * 0.62f,
-                center = center,
-            )
-        }
-        // Recessed dark diffuser bezel + LED core
-        drawCircle(Color(0xFF0A0B0D), dotR + 1.dp.toPx(), center)
+    Canvas(Modifier.size(unit * 14f).alpha(alpha)) {
         drawCircle(
-            color = if (lit) ledColor.copy(alpha = (0.25f + 0.75f * ledIntensity).coerceIn(0f, 1f))
-            else Color(0xFF343840),
-            radius = dotR,
-            center = center,
+            color = if (mode in 1..5) ledColor.copy(alpha = blink) else controlOutline(false),
+            radius = size.minDimension * 0.23f,
         )
-        if (lit && ledIntensity > 0.5f) {
-            drawCircle(
-                color = Color.White.copy(alpha = 0.45f * ledIntensity),
-                radius = dotR * 0.42f,
-                center = center - Offset(dotR * 0.18f, dotR * 0.18f),
-            )
-        }
+    }
+}
+
+@Composable
+private fun SyncDotButton(
+    size: Dp,
+    hitSize: Dp,
+    style: OverlayStyle,
+    onClick: () -> Unit,
+) {
+    val view = LocalView.current
+    var pressed by remember { mutableStateOf(false) }
+    fun update(down: Boolean) {
+        if (pressed == down) return
+        pressed = down
+        if (down) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+    }
+    Box(
+        modifier = Modifier
+            .size(hitSize)
+            .alpha(style.alpha)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                onClick {
+                    onClick()
+                    true
+                }
+            }
+            .contacts(style.enabled, "Sync", { update(false) }) { bounds, changes ->
+                val held = changes.any { it.pressed }
+                if (pressed && !held && changes.any {
+                        !it.isConsumed && it.previousPressed &&
+                            it.position.x in 0f..bounds.width.toFloat() &&
+                            it.position.y in 0f..bounds.height.toFloat()
+                    }
+                ) onClick()
+                update(held)
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(size)
+                .scale(if (pressed) 0.92f else 1f)
+                .background(
+                    powerRed.copy(alpha = if (pressed) 0.95f else 0.78f),
+                    CircleShape,
+                )
+                .border(outlineWidth, powerRed.copy(alpha = if (pressed) 1f else 0.92f), CircleShape),
+        )
     }
 }
 
@@ -632,27 +547,22 @@ private fun OverlayButton(
     Box(
         modifier
             .size(width, height)
-            .alpha(if (label == "HOME" && clampedHome > 0.05f) 1f else style.alpha)
-            .then(
-                if (label == "HOME" && clampedHome > 0.02f) {
-                    Modifier.drawBehind {
-                        // Live firmware-driven HOME notification blue LED bloom
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    homeBlueLit.copy(alpha = 0.55f * clampedHome),
-                                    homeBlueLit.copy(alpha = 0.18f * clampedHome),
-                                    Color.Transparent,
-                                ),
-                                center = center,
-                                radius = size.minDimension * 0.66f,
-                            ),
-                            radius = size.minDimension * 0.66f,
-                            center = center,
-                        )
-                    }
-                } else Modifier,
-            )
+            // Draw outside the alpha layer so the HOME bloom extends past the button bounds.
+            .drawBehind {
+                if (clampedHome > 0f) {
+                    val radius = size.minDimension * 0.68f
+                    drawCircle(
+                        Brush.radialGradient(
+                            0f to Color.Transparent,
+                            0.68f to homeBlueLit.copy(alpha = 0.44f * clampedHome * style.alpha),
+                            1f to Color.Transparent,
+                            radius = radius,
+                        ),
+                        radius,
+                    )
+                }
+            }
+            .alpha(style.alpha)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
                 if (onClick != null) onClick {
@@ -670,21 +580,10 @@ private fun OverlayButton(
                 ) onClick?.invoke()
                 update(held)
             }
-            .cap(shape, pressed)
-            .then(
-                if (label == "HOME") {
-                    val ringColor = Color(
-                        red = homeRingUnlit.red + (homeBlueLit.red - homeRingUnlit.red) * clampedHome,
-                        green = homeRingUnlit.green + (homeBlueLit.green - homeRingUnlit.green) * clampedHome,
-                        blue = homeRingUnlit.blue + (homeBlueLit.blue - homeRingUnlit.blue) * clampedHome,
-                        alpha = 0.85f + 0.15f * clampedHome,
-                    )
-                    Modifier.border(if (clampedHome > 0.05f) 2.dp else 1.35.dp, ringColor, CircleShape)
-                } else Modifier,
-            ),
+            .cap(shape, pressed, clampedHome),
         contentAlignment = Alignment.Center,
     ) {
-        val ink = glyphTint ?: if (pressed) style.activeInk else style.idleInk
+        val ink = glyphTint ?: Color.White
         if (label == "Controls" || label == "HOME" || label == "Power") {
             val icon = when (label) {
                 "HOME" -> Icons.Rounded.Home
@@ -779,36 +678,18 @@ private fun AnalogStickPad(
             },
     ) {
         val r = this.size.minDimension * 0.48f
-        val strokePx = 0.9.dp.toPx()
-
-        drawCircle(recess, r)
-        drawCircle(Color.Black, r * 0.93f)
-        drawCircle(rim, r, style = Stroke(strokePx))
+        val outline = Stroke(outlineWidth.toPx())
+        drawCircle(controlOutline(active), r, style = outline)
 
         val fraction = if (active) 1f else springBack
         val travel = origin * 0.4f + axis * 0.45f
         val cap = center + travel * (r * fraction * 0.36f / maxOf(0.36f, travel.getDistance()))
         val capR = r * 0.61f * if (active) 0.95f else 1f
-        val bowl = capR * 0.73f
-        drawCircle(Color.Black, capR + strokePx, cap)
-        drawCircle(
-            Brush.verticalGradient(
-                if (active) listOf(Color.Black, Color(0xFF363636))
-                else listOf(Color(0xFF63676D), Color(0xFF232529)),
-                startY = cap.y - capR, endY = cap.y + capR,
-            ),
-            capR, cap,
-        )
-        drawCircle(
-            Brush.verticalGradient(listOf(Color(0xFF101114), Color(0xFF414349)),
-                startY = cap.y - bowl, endY = cap.y + bowl),
-            bowl, cap,
-        )
-        if (active) {
-            drawCircle(Color.Black.copy(alpha = if (stickClicked) 0.55f else 0.3f), bowl, cap)
-            drawCircle(recess, capR, cap, style = Stroke(strokePx))
+        drawCircle(controlFill(active), capR, cap)
+        drawCircle(controlOutline(active), capR, cap, style = outline)
+        if (stickClicked) {
+            drawCircle(Color.White, capR * 0.72f, cap, style = outline)
         }
-        drawCircle(Color(0xFF141518), bowl, cap, style = Stroke(strokePx))
     }
 }
 
@@ -863,7 +744,7 @@ private fun UnifiedDPad(
         val bot = h - pad
         val lft = pad
         val rgt = w - pad
-        val strokePx = 0.9.dp.toPx()
+        val strokePx = outlineWidth.toPx()
 
         val cross = Path().apply {
             moveTo(vL + r, top)
@@ -889,38 +770,28 @@ private fun UnifiedDPad(
             quadraticTo(vL, top, vL + r, top)
             close()
         }
-        drawPath(cross, Color.Black, style = Stroke(3.5.dp.toPx()))
         val down = activeMask != 0
         scale(if (down) 0.95f else 1f) {
-            drawPath(cross, molded)
-            if (down) {
-                val dx = when {
-                    activeMask and GamePadButtons.LEFT != 0 -> -1f
-                    activeMask and GamePadButtons.RIGHT != 0 -> 1f
-                    else -> 0f
-                }
-                val dy = when {
-                    activeMask and GamePadButtons.UP != 0 -> -1f
-                    activeMask and GamePadButtons.DOWN != 0 -> 1f
-                    else -> 0f
-                }
-                val shadow = Brush.linearGradient(
-                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f)),
-                    center, center + Offset(dx * w, dy * h) * 0.42f,
-                )
-                drawPath(cross, shadow)
-            }
-            drawPath(cross, if (down) recess else rim, style = Stroke(width = strokePx))
+            drawPath(cross, controlFill(false))
+            drawPath(cross, controlOutline(down), style = Stroke(strokePx))
 
-            // Classic Nintendo D-Pad subtle directional ticks, generously inset from outer edges
             val cx = w / 2f
             val cy = h / 2f
             val tickStart = min(w, h) * 0.23f
             val tickEnd = min(w, h) * 0.35f
             val tickW = 1.75.dp.toPx()
             fun tick(dirX: Float, dirY: Float, lit: Boolean) {
+                if (lit) {
+                    clipPath(cross) {
+                        drawCircle(
+                            Color.White.copy(alpha = 0.17f),
+                            arm * 0.65f,
+                            center + Offset(dirX, dirY) * tickEnd,
+                        )
+                    }
+                }
                 drawLine(
-                    color = if (lit) style.activeInk else style.idleInk,
+                    color = Color.White,
                     start = Offset(cx + dirX * tickStart, cy + dirY * tickStart),
                     end = Offset(cx + dirX * tickEnd, cy + dirY * tickEnd),
                     strokeWidth = tickW,
@@ -931,9 +802,6 @@ private fun UnifiedDPad(
             tick(0f, 1f, (activeMask and GamePadButtons.DOWN) != 0)
             tick(-1f, 0f, (activeMask and GamePadButtons.LEFT) != 0)
             tick(1f, 0f, (activeMask and GamePadButtons.RIGHT) != 0)
-            val pivot = arm * 0.17f
-            drawCircle(Brush.verticalGradient(listOf(Color.Black, Color(0xFF484B50)), startY = cy - pivot, endY = cy + pivot), pivot)
-            drawCircle(Color.Black, pivot, style = Stroke(strokePx))
         }
     }
 }
@@ -989,10 +857,10 @@ private fun AbxyDiamondPad(
                 update(mask)
             },
     ) {
-        FaceCap("X", (activeMask and GamePadButtons.X) != 0, btnDiameter, style, Modifier.align(Alignment.TopCenter))
-        FaceCap("Y", (activeMask and GamePadButtons.Y) != 0, btnDiameter, style, Modifier.align(Alignment.CenterStart))
-        FaceCap("A", (activeMask and GamePadButtons.A) != 0, btnDiameter, style, Modifier.align(Alignment.CenterEnd))
-        FaceCap("B", (activeMask and GamePadButtons.B) != 0, btnDiameter, style, Modifier.align(Alignment.BottomCenter))
+        FaceCap("X", (activeMask and GamePadButtons.X) != 0, btnDiameter, Modifier.align(Alignment.TopCenter))
+        FaceCap("Y", (activeMask and GamePadButtons.Y) != 0, btnDiameter, Modifier.align(Alignment.CenterStart))
+        FaceCap("A", (activeMask and GamePadButtons.A) != 0, btnDiameter, Modifier.align(Alignment.CenterEnd))
+        FaceCap("B", (activeMask and GamePadButtons.B) != 0, btnDiameter, Modifier.align(Alignment.BottomCenter))
     }
 }
 
@@ -1001,18 +869,17 @@ private fun FaceCap(
     label: String,
     pressed: Boolean,
     diameter: Dp,
-    style: OverlayStyle,
     modifier: Modifier = Modifier,
 ) {
     Box(
         modifier = modifier
             .size(diameter)
-            .cap(CircleShape, pressed, gloss),
+            .cap(CircleShape, pressed),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
-            color = if (pressed) style.activeInk else style.idleInk,
+            color = Color.White,
             fontSize = with(LocalDensity.current) { (diameter * 0.44f).toSp() },
             fontWeight = FontWeight.Bold,
         )

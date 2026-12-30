@@ -189,12 +189,6 @@ class HostSensorsController(
     private val accSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     private val gyroSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
 
-    @Volatile var motionEnabled = true
-        set(value) {
-            field = value
-            if (!value) bridge.nativeSetMotion(0f, 1f, 0f, 0f, 0f, 0f)
-        }
-
     private val accG = floatArrayOf(0f, 1f, 0f)
     private val gyroRad = floatArrayOf(0f, 0f, 0f)
     private var displayRotation = Surface.ROTATION_90
@@ -245,6 +239,8 @@ class HostSensorsController(
             }
         }
         bridge.nativeSetHostState(gpLevel, charger, charging, headphones)
+        val mediaVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        bridge.nativeSetVolume(if (mediaVol == 0) 0 else 255)
     }
 
     fun setRumble(rumbling: Boolean) {
@@ -262,7 +258,6 @@ class HostSensorsController(
     }
 
     override fun onSensorChanged(event: SensorEvent) {
-        if (!motionEnabled) return
         val x = event.values[0]
         val y = event.values[1]
         val z = event.values[2]
