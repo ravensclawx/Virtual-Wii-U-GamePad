@@ -12,5 +12,5 @@ git -C $X init -q 2>/dev/null || true
 git -C $X fetch -q --depth 1 https://code.videolan.org/videolan/x264.git b35605ace3ddf7c1a5d67a2eb553f034aef41d55
 git -C $X checkout -q FETCH_HEAD
 git -C $X apply --ignore-whitespace "$PWD/third_party/x264-drh-mode.patch"
-(cd $X && ./configure --enable-static --disable-cli --disable-opencl --bit-depth=8 >/dev/null && make -j"$(nproc 2>/dev/null || echo 8)" libx264.a >/dev/null 2>&1)
+(cd $X && CC="${CC:-cc}" ./configure --enable-static --disable-cli --disable-opencl --bit-depth=8 && make -j"$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 8)" libx264.a)
 ls -la $X/libx264.a
