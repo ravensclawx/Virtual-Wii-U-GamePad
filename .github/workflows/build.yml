@@ -15,12 +15,12 @@ jobs:
     name: macOS (arm64)
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install dependencies
-        run: |
-          brew update
-          brew install cmake ninja pkg-config qt@6 sdl3 ffmpeg openssl@3 libusb nasm
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: brew install cmake ninja pkg-config qt@6 sdl3 ffmpeg openssl@3 libusb nasm
 
       - name: Build patched x264 (camera encoder)
         run: ./tools/build_x264_drh.sh
@@ -48,7 +48,7 @@ jobs:
     name: Linux (x86_64)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install dependencies
         run: |
@@ -97,7 +97,7 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: msys2/setup-msys2@v2
         with:
@@ -138,9 +138,9 @@ jobs:
     name: Android (arm64-v8a)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -154,9 +154,8 @@ jobs:
             "cmake;3.31.1" > /dev/null
 
       - name: Build Android FFmpeg H.264 decoder & patched x264
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
         run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
           ./tools/build_ffmpeg_h264_android.sh
           ./tools/build_x264_drh_android.sh
 

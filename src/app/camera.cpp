@@ -165,14 +165,15 @@ void HostCamera(bool wanted, void (*give)(const unsigned char*), const std::stri
     }
     if (!g_approved) {
         // The person may be asked first (on some systems); until then nothing is seen.
-        const SDL_CameraPermissionState state = SDL_GetCameraPermissionState(g_camera);
-        if (state == SDL_CAMERA_PERMISSION_STATE_DENIED) {
+        // SDL 3.2 returns int (-1 denied, 0 pending, 1 approved); SDL 3.4 uses SDL_CameraPermissionState enum with identical values.
+        const int state = int(SDL_GetCameraPermissionState(g_camera));
+        if (state < 0) {
             std::printf("[CAMERA] the use of the host's camera was refused\n");
             Close(give);
             g_retryAt = ~Uint64(0);   // not asked again until the GamePad's camera is switched off and on
             return;
         }
-        if (state != SDL_CAMERA_PERMISSION_STATE_APPROVED) return;
+        if (state == 0) return;
         g_approved = true;
     }
     Uint64 at = 0;
