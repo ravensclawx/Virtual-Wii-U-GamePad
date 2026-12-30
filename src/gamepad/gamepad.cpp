@@ -114,6 +114,7 @@ void PowerOn(int mode) {
     g_pace = Pace{};
     g_powerReleased = false;
     g_activeBootMode = mode;
+    g_uicKeep.leds.lcdMode = 0;
     g_on = std::make_unique<Powered>(mode);
 }
 
@@ -125,6 +126,10 @@ void PublishStatus(bool poweredOff, bool standby, bool wakeListening, uint8_t wa
     g_status.wakeListening = poweredOff && standby && wakeListening;
     g_status.wakeChannel = wakeCh;
     g_status.hasWakeMemory = hasWakeMem;
+    g_status.homeLed = g_uicKeep.leds.HomeBrightness();
+    const bool chargerIn = (g_want.power_status & 0x01) != 0;
+    g_status.batteryLed = static_cast<BatteryLed>(
+        g_uicKeep.leds.BatteryLed(poweredOff, g_want.battery_level, chargerIn, g_want.charging));
 }
 
 // Keeps the GamePad's time (cycles run so far) in step: with the network's clock when it has joined the
@@ -400,9 +405,13 @@ void Thread() {
         PowerOn(g_startMode);
     }
     long long cyc = 0, tvHeldUntil = 0, flashAt = 0;
+    double lastLedUs = HostMicroseconds();
     bool blanked = false;
     bool usbWakeArmed = false;
     while (!g_stop.load()) {
+        const double nowLedUs = HostMicroseconds();
+        g_uicKeep.leds.Tick((nowLedUs - lastLedUs) * 1e-3);
+        lastLedUs = nowLedUs;
         Uic& uic = g_on->uic;
         { std::lock_guard<std::mutex> hold(g_lock); uic.input = g_want; }
         int sp = g_special.exchange(-1);
@@ -623,8 +632,13 @@ void PressTv() { g_special.store(Uic::kModeTvRemote); }
 // and 4) is left 0. With the adapter in, the battery level reported is 0 (uic.cpp, BatteryLevel).
 void Headphones(bool in) { std::lock_guard<std::mutex> hold(g_lock); g_want.power_status = uint8_t((g_want.power_status & ~0x20) | (in ? 0x20 : 0)); }
 bool HeadphonesIn() { std::lock_guard<std::mutex> hold(g_lock); return g_want.power_status & 0x20; }
-void Charger(bool in) { std::lock_guard<std::mutex> hold(g_lock); g_want.power_status = uint8_t((g_want.power_status & ~0x01) | (in ? 0x01 : 0)); }
+void Charger(bool in) {
+    std::lock_guard<std::mutex> hold(g_lock);
+    g_want.power_status = uint8_t((g_want.power_status & ~0x01) | (in ? 0x01 : 0));
+    if (!in) g_want.charging = false;
+}
 bool ChargerIn() { std::lock_guard<std::mutex> hold(g_lock); return g_want.power_status & 0x01; }
+void Charging(bool active) { std::lock_guard<std::mutex> hold(g_lock); g_want.charging = active; }
 
 // (uic.cpp says where the level goes and what is assumed about it.)
 void Battery(int level) { std::lock_guard<std::mutex> hold(g_lock); g_want.battery_level = uint8_t(std::clamp(level, 1, 6)); }

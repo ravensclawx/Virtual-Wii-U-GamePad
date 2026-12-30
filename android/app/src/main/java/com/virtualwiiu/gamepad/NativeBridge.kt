@@ -33,6 +33,8 @@ data class GamePadStatus(
     val cameraOn: Boolean = false,
     val micOn: Boolean = false,
     val nfcDiscovering: Boolean = false,
+    val homeLed: Float = 0f,     // 0..1 live HOME LED brightness from UIC 0x0C/0x08/0x14
+    val batteryLed: Int = 0,     // 0=Off, 1=Blue, 2=BlueBlink, 3=Red, 4=RedBlink, 5=Amber
 )
 
 class NativeBridge(private val context: Context) {
@@ -118,7 +120,8 @@ class NativeBridge(private val context: Context) {
     external fun nativePressTv()
     external fun nativeSetVolume(slider0to255: Int)
     external fun nativeSetMotion(ax: Float, ay: Float, az: Float, gx: Float, gy: Float, gz: Float)
-    external fun nativeSetHostState(battery1to6: Int, chargerIn: Boolean, headphonesIn: Boolean)
+    external fun nativeSetHostState(battery1to6: Int, chargerIn: Boolean, charging: Boolean, headphonesIn: Boolean)
+    external fun nativeGetLedState(): Int
     external fun nativeSetMicPermitted(permitted: Boolean)
     external fun nativeSubmitCameraFrame(rgbx640x480: ByteArray)
     external fun nativeSubmitCameraYuv420(
@@ -151,6 +154,8 @@ class NativeBridge(private val context: Context) {
                 cameraOn = j.optBoolean("cameraOn", false),
                 micOn = j.optBoolean("micOn", false),
                 nfcDiscovering = j.optBoolean("nfcDiscovering", false),
+                homeLed = j.optDouble("homeLed", 0.0).toFloat(),
+                batteryLed = j.optInt("batteryLed", 0),
             )
         } catch (_: Throwable) {
             GamePadStatus()

@@ -1,7 +1,12 @@
 package com.virtualwiiu.gamepad
 
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -68,6 +73,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -91,7 +97,13 @@ private val gloss = Brush.verticalGradient(
     0.55f to Color(0xFF1B1D21), 0.86f to Color(0xFF111215), 1f to Color(0xFF292C30),
 )
 private val recess = Brush.verticalGradient(listOf(Color(0xFF030405), Color(0xFF373A3F)))
+private val screenGasketBlue = Color(0xFF1E5078)
+private val homeRingUnlit = Color(0xFF565B63)
 private val homeBlue = Color(0xFF55C9F2)
+private val homeBlueLit = Color(0xFF22C3FF)
+private val tvCyan = Color(0xFF5EC6FF)
+private val powerRed = Color(0xFFF23E35)
+private val silkscreenWhite = Color(0xFFE5E8EE)
 private val pressedFace = Brush.verticalGradient(listOf(Color(0xFF9BCADA), Color(0xFFE2F7FF)))
 
 private class OverlayStyle(opacity: Float, val enabled: Boolean) {
@@ -117,6 +129,14 @@ private fun Modifier.bezel(gutter: Dp) = drawBehind {
     val radius = CornerRadius(edge * 2)
     drawRoundRect(Color(0xFF050608), outer, frame, radius)
     drawRoundRect(recess, outer, frame, radius, style = Stroke(0.9.dp.toPx()))
+    // Subtle dark Wii U blue inner gasket right around the resistive LCD edge (matches real GamePad)
+    val gasketPad = 1.4.dp.toPx()
+    drawRect(
+        color = screenGasketBlue,
+        topLeft = Offset(-gasketPad, -gasketPad),
+        size = Size(size.width + gasketPad * 2f, size.height + gasketPad * 2f),
+        style = Stroke(1.1.dp.toPx()),
+    )
     drawRect(Color.Black)
 }
 
@@ -137,6 +157,8 @@ fun GamePadViewport(
     modifier: Modifier = Modifier,
     opacity: Float = 0.42f,
     acceptTouch: Boolean = true,
+    homeLed: Float = 0f,
+    batteryLed: Int = 0,
     screenContent: @Composable (Modifier) -> Unit,
 ) {
     val style = remember(opacity, acceptTouch) { OverlayStyle(opacity, acceptTouch) }
@@ -185,22 +207,23 @@ fun GamePadViewport(
         ) {
             // Compact proportional unit so side columns stay slim (~106 dp on a typical phone)
             // and the unobstructed 854x480 touchscreen gets maximum area.
-            val u = minOf(maxHeight / 340f, maxWidth / 640f, 1.25.dp)
+            val u = minOf(maxHeight / 344f, maxWidth / 640f, 1.25.dp)
             val colW = u * 106f
             val triggerW = u * 62f
-            val triggerH = u * 26f
-            val stickSize = u * 82f
-            val dpadSize = u * 100f
-            val abxySize = u * 102f
-            val bezelBtn = u * 28f
-            val homeSize = u * 30f
-            val gutter = u * 6f
+            val triggerH = u * 24f
+            val stickSize = u * 76f
+            val dpadSize = u * 94f
+            val abxySize = u * 96f
+            val bezelBtn = u * 24f
+            val homeSize = u * 29f
+            val bezelRowH = u * 40f
+            val gutter = u * 5f
             val aspect = 854f / 480f
             val screenWidth = minOf(
                 maxWidth - (colW + gutter) * 2f,
-                (maxHeight - homeSize - gutter * 2f) * aspect,
+                (maxHeight - bezelRowH - gutter * 2f) * aspect,
             )
-            val groupGap = u * 10f
+            val groupGap = u * 7f
 
             Row(
                 modifier = Modifier.fillMaxSize(),
@@ -216,7 +239,7 @@ fun GamePadViewport(
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(u * 5f),
+                        verticalArrangement = Arrangement.spacedBy(u * 4f),
                     ) {
                         OverlayButton(
                             label = "L",
@@ -271,14 +294,15 @@ fun GamePadViewport(
                         screenContent(Modifier.fillMaxSize())
                     }
 
-                    Spacer(Modifier.height(gutter * 2f))
+                    Spacer(Modifier.height(gutter * 1.8f))
 
-                    // Authentic Wii U GamePad bottom bezel:
-                    // Left: Controls (circle) · Center: HOME (circle) · Right: TV (rounded square) + Power (circle)
+                    // Authentic Wii U GamePad bottom bezel (matches real hardware photo):
+                    // Left: Controls · Center: HOME (with live firmware blue ring LED)
+                    // Right: BATTERY LED + TV CONTROL (cyan rounded square) + POWER (red circle)
                     Box(
                         modifier = Modifier
                             .width(screenWidth)
-                            .height(homeSize),
+                            .height(bezelRowH),
                     ) {
                         OverlayButton(
                             label = "Controls",
@@ -296,36 +320,58 @@ fun GamePadViewport(
                             height = homeSize,
                             shape = CircleShape,
                             style = style,
+                            homeLed = homeLed,
                             modifier = Modifier.align(Alignment.Center),
                             onChange = { inputState.setTouchButton(GamePadButtons.HOME, it) },
                         )
 
                         Row(
                             modifier = Modifier.align(Alignment.CenterEnd),
-                            horizontalArrangement = Arrangement.spacedBy(u * 8f),
-                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(u * 12f),
+                            verticalAlignment = Alignment.Bottom,
                         ) {
-                            OverlayButton(
-                                label = "TV",
-                                width = u * 30f,
-                                height = u * 24f,
-                                shape = RoundedCornerShape(5.dp),
-                                style = style,
-                                onClick = onPressTv,
+                            BatteryLedIndicator(
+                                mode = batteryLed,
+                                unit = u,
+                                alpha = style.alpha,
                             )
-                            OverlayButton(
-                                label = "Power",
-                                width = bezelBtn,
-                                height = bezelBtn,
-                                shape = CircleShape,
-                                style = style,
-                                onClick = onPressPower,
-                            )
+
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(u * 4.5f),
+                            ) {
+                                OverlayButton(
+                                    label = "TV",
+                                    width = u * 27f,
+                                    height = u * 22f,
+                                    shape = RoundedCornerShape(5.dp),
+                                    style = style,
+                                    glyphTint = tvCyan,
+                                    onClick = onPressTv,
+                                )
+                                SilkscreenLabel("CONTROL", u, style.alpha)
+                            }
+
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(u * 4.5f),
+                            ) {
+                                OverlayButton(
+                                    label = "Power",
+                                    width = bezelBtn,
+                                    height = bezelBtn,
+                                    shape = CircleShape,
+                                    style = style,
+                                    glyphTint = powerRed,
+                                    onClick = onPressPower,
+                                )
+                                SilkscreenLabel("POWER", u, style.alpha)
+                            }
                         }
                     }
                 }
 
-                // ---- RIGHT COLUMN: Compact upper-aligned R/ZR -> Right Stick -> ABXY -> + / - ----
+                // ---- RIGHT COLUMN: R/ZR -> Right Stick -> ABXY -> + (START) above - (SELECT) ----
                 Column(
                     modifier = Modifier
                         .width(colW)
@@ -335,7 +381,7 @@ fun GamePadViewport(
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(u * 5f),
+                        verticalArrangement = Arrangement.spacedBy(u * 4f),
                     ) {
                         OverlayButton(
                             label = "R",
@@ -372,29 +418,43 @@ fun GamePadViewport(
                         onMaskChange = { inputState.setTouchButtonGroup(ABXY_MASK, it) },
                     )
 
-                    Spacer(Modifier.height(u * 8f))
+                    Spacer(Modifier.height(u * 7f))
 
-                    // Authentic Wii U GamePad placement: + and - tucked cleanly right below ABXY
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(u * 10f),
-                        verticalAlignment = Alignment.CenterVertically,
+                    // Authentic Wii U GamePad placement: + (START) stacked above - (SELECT)
+                    // slightly offset inward toward the screen edge, with crisp white labels below.
+                    Column(
+                        modifier = Modifier.padding(end = u * 16f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(u * 8f),
                     ) {
-                        OverlayButton(
-                            label = "−",
-                            width = u * 28f,
-                            height = u * 28f,
-                            shape = CircleShape,
-                            style = style,
-                            onChange = { inputState.setTouchButton(GamePadButtons.MINUS, it) },
-                        )
-                        OverlayButton(
-                            label = "+",
-                            width = u * 28f,
-                            height = u * 28f,
-                            shape = CircleShape,
-                            style = style,
-                            onChange = { inputState.setTouchButton(GamePadButtons.PLUS, it) },
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(u * 3.5f),
+                        ) {
+                            OverlayButton(
+                                label = "+",
+                                width = u * 22f,
+                                height = u * 22f,
+                                shape = CircleShape,
+                                style = style,
+                                onChange = { inputState.setTouchButton(GamePadButtons.PLUS, it) },
+                            )
+                            SilkscreenLabel("START", u, style.alpha)
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(u * 3.5f),
+                        ) {
+                            OverlayButton(
+                                label = "−",
+                                width = u * 22f,
+                                height = u * 22f,
+                                shape = CircleShape,
+                                style = style,
+                                onChange = { inputState.setTouchButton(GamePadButtons.MINUS, it) },
+                            )
+                            SilkscreenLabel("SELECT", u, style.alpha)
+                        }
                     }
                 }
             }
@@ -422,6 +482,101 @@ private fun Modifier.contacts(
 }
 
 @Composable
+private fun SilkscreenLabel(text: String, unit: Dp, alpha: Float) {
+    Text(
+        text = text,
+        color = silkscreenWhite.copy(alpha = (0.88f * alpha).coerceIn(0.35f, 0.95f)),
+        fontSize = with(LocalDensity.current) { (unit * 6.8f).toSp() },
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 0.5.sp,
+        lineHeight = with(LocalDensity.current) { (unit * 8f).toSp() },
+        maxLines = 1,
+    )
+}
+
+/**
+ * Authentic Wii U GamePad tri-color BATTERY indicator LED driven directly by our emulated STM8 UIC:
+ * 0 = Off (unlit dark diffuser)
+ * 1 = Solid Blue (on, healthy battery)
+ * 2 = Slow-blinking Blue (on, display turned off via UIC 0x11)
+ * 3 = Solid Red (on, low battery)
+ * 4 = Flashing Red (on, critically low battery)
+ * 5 = Solid Amber/Orange (actively charging)
+ */
+@Composable
+private fun BatteryLedIndicator(mode: Int, unit: Dp, alpha: Float) {
+    val blink = if (mode == 2 || mode == 4) {
+        val transition = rememberInfiniteTransition(label = "BatteryLedBlink")
+        val duration = if (mode == 2) 1000 else 380
+        transition.animateFloat(
+            initialValue = 0.15f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = duration, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "BatteryLedPulse",
+        ).value
+    } else {
+        1f
+    }
+
+    val ledColor = when (mode) {
+        1, 2 -> Color(0xFF1AA8FF) // Wii U Blue (PE1)
+        3, 4 -> Color(0xFFFF2B20) // Wii U Low-Battery Red (PE2)
+        5 -> Color(0xFFFF8C00)    // Wii U Charging Amber (PB2)
+        else -> Color.Transparent
+    }
+    val lit = mode != 0
+    val ledIntensity = if (lit) blink else 0f
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(unit * 9.5f),
+    ) {
+        Canvas(
+            modifier = Modifier
+                .size(unit * 14f)
+                .alpha(if (lit) 1f else alpha),
+        ) {
+            val dotR = size.minDimension * 0.23f
+            if (lit && ledIntensity > 0.05f) {
+                // Soft LED diffuser bloom
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            ledColor.copy(alpha = 0.72f * ledIntensity),
+                            ledColor.copy(alpha = 0.20f * ledIntensity),
+                            Color.Transparent,
+                        ),
+                        center = center,
+                        radius = size.minDimension * 0.62f,
+                    ),
+                    radius = size.minDimension * 0.62f,
+                    center = center,
+                )
+            }
+            // Recessed dark diffuser bezel + LED core
+            drawCircle(Color(0xFF0A0B0D), dotR + 1.dp.toPx(), center)
+            drawCircle(
+                color = if (lit) ledColor.copy(alpha = (0.25f + 0.75f * ledIntensity).coerceIn(0f, 1f))
+                else Color(0xFF343840),
+                radius = dotR,
+                center = center,
+            )
+            if (lit && ledIntensity > 0.5f) {
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.45f * ledIntensity),
+                    radius = dotR * 0.42f,
+                    center = center - Offset(dotR * 0.18f, dotR * 0.18f),
+                )
+            }
+        }
+        SilkscreenLabel("BATTERY", unit, alpha)
+    }
+}
+
+@Composable
 private fun OverlayButton(
     label: String,
     width: Dp,
@@ -429,11 +584,14 @@ private fun OverlayButton(
     shape: RoundedCornerShape,
     style: OverlayStyle,
     modifier: Modifier = Modifier,
+    glyphTint: Color? = null,
+    homeLed: Float = 0f,
     onClick: (() -> Unit)? = null,
     onChange: (Boolean) -> Unit = {},
 ) {
     val view = LocalView.current
     var pressed by remember { mutableStateOf(false) }
+    val clampedHome = homeLed.coerceIn(0f, 1f)
     fun update(down: Boolean) {
         if (pressed == down) return
         pressed = down
@@ -443,7 +601,27 @@ private fun OverlayButton(
     Box(
         modifier
             .size(width, height)
-            .alpha(style.alpha)
+            .alpha(if (label == "HOME" && clampedHome > 0.05f) 1f else style.alpha)
+            .then(
+                if (label == "HOME" && clampedHome > 0.02f) {
+                    Modifier.drawBehind {
+                        // Live firmware-driven HOME notification blue LED bloom
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    homeBlueLit.copy(alpha = 0.55f * clampedHome),
+                                    homeBlueLit.copy(alpha = 0.18f * clampedHome),
+                                    Color.Transparent,
+                                ),
+                                center = center,
+                                radius = size.minDimension * 0.88f,
+                            ),
+                            radius = size.minDimension * 0.88f,
+                            center = center,
+                        )
+                    }
+                } else Modifier,
+            )
             .semantics(mergeDescendants = true) {
                 role = Role.Button
                 if (onClick != null) onClick {
@@ -461,14 +639,21 @@ private fun OverlayButton(
                 ) onClick?.invoke()
                 update(held)
             }
+            .cap(shape, pressed)
             .then(
-                if (label == "HOME") Modifier.border(1.25.dp, homeBlue, CircleShape)
-                else Modifier,
-            )
-            .cap(shape, pressed),
+                if (label == "HOME") {
+                    val ringColor = Color(
+                        red = homeRingUnlit.red + (homeBlueLit.red - homeRingUnlit.red) * clampedHome,
+                        green = homeRingUnlit.green + (homeBlueLit.green - homeRingUnlit.green) * clampedHome,
+                        blue = homeRingUnlit.blue + (homeBlueLit.blue - homeRingUnlit.blue) * clampedHome,
+                        alpha = 0.85f + 0.15f * clampedHome,
+                    )
+                    Modifier.border(if (clampedHome > 0.05f) 2.dp else 1.35.dp, ringColor, CircleShape)
+                } else Modifier,
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        val ink = if (pressed) style.activeInk else style.idleInk
+        val ink = if (pressed) style.activeInk else (glyphTint ?: style.idleInk)
         if (label == "Controls" || label == "HOME" || label == "Power") {
             val icon = when (label) {
                 "HOME" -> Icons.Rounded.Home
@@ -479,14 +664,14 @@ private fun OverlayButton(
                 icon,
                 contentDescription = label,
                 tint = ink,
-                modifier = Modifier.size(height * 0.60f),
+                modifier = Modifier.size(height * 0.62f),
             )
         } else {
-            val font = height * (if (label == "+" || label == "−") 0.62f else 0.44f)
+            val font = height * (if (label == "+" || label == "−") 0.64f else 0.48f)
             Text(
                 label,
                 color = ink,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Bold,
                 fontSize = with(LocalDensity.current) { font.toSp() },
                 maxLines = 1,
             )

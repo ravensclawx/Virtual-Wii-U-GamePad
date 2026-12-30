@@ -221,15 +221,17 @@ class HostSensorsController(
         val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
         val plugged = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        val battStatus = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
         val pct = if (level >= 0 && scale > 0) (level * 100) / scale else 100
         val gpLevel = when {
-            pct >= 80 -> 6
-            pct >= 60 -> 5
-            pct >= 40 -> 4
-            pct >= 20 -> 3
-            else -> 2
+            pct >= 75 -> 6
+            pct >= 50 -> 5
+            pct >= 25 -> 4
+            pct >= 15 -> 3 // Low battery -> solid Red LED
+            else -> 2      // Critically low -> blinking Red LED
         }
         val charger = plugged != 0
+        val charging = charger && battStatus == BatteryManager.BATTERY_STATUS_CHARGING && pct < 100
 
         val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
         val headphones = outputs.any { d ->
@@ -242,7 +244,7 @@ class HostSensorsController(
                 else -> false
             }
         }
-        bridge.nativeSetHostState(gpLevel, charger, headphones)
+        bridge.nativeSetHostState(gpLevel, charger, charging, headphones)
     }
 
     fun setRumble(rumbling: Boolean) {

@@ -33,6 +33,7 @@ struct UicInput {
     uint8_t extra_buttons = 0;   // L3=0x80 R3=0x40 TV=0x20 (report byte 0x50)
     uint8_t power_status = 0;
     uint8_t battery_level = 6;   // 1 (empty: the firmware switches off) .. 6 (full): uic.cpp, BatteryLevel
+    bool charging = false;       // actively charging (false when unplugged or 100% full on AC)
     uint8_t volume = 0xc0;       // the volume slider (0 = lowest, 0xff = highest)
     uint16_t lx = 0x800, ly = 0x800, rx = 0x800, ry = 0x800;   // 12 bits, 0x800 = centre
     bool touch_down = false;
@@ -40,6 +41,37 @@ struct UicInput {
                                  // raw reading is worked out from the stored calibration (uic.cpp, TouchRaw)
     int16_t acc[3] = { 0, 0, -0x2000 };  // accelerometer raw (z=towards, x=-right, y=-out; flat face-up = -0x2000 on y)
     int32_t gyro[3] = { 0, 0, 0 };       // gyroscope, raw, 24 bits (roll, pitch, yaw)
+};
+
+// Battery indicator LED states (matching the STM8 UMI_ tri-color LED on PE1=Blue, PE2=Red, PB2=Amber).
+enum class UicBatteryLed : uint8_t {
+    Off = 0,
+    Blue = 1,       // Powered on, healthy battery
+    BlueBlink = 2,  // Powered on, display turned off (UIC cmd 0x11 lcd_mode != 0)
+    Red = 3,        // Powered on, low battery (level 3)
+    RedBlink = 4,   // Powered on, critically low battery (level <= 2)
+    Amber = 5,      // Actively charging (off once full in standby; solid blue when full & running)
+};
+
+// Persistent UIC LED engine state (outlives SoC standby/reboots just like the real STM8 UIC).
+struct UicLedState {
+    uint8_t pattern[102] = {};
+    bool patternActive = false;
+    uint8_t step = 0;
+    bool inHold = false;
+    double phaseMs = 0.0;
+    int repeatsLeft = 0;          // < 0 means infinite loop
+    float startBrightness = 0.0f; // 0..200
+    float curBrightness = 0.0f;   // 0..200 (HOME LED PWM on PB0 / TIM2_CH1)
+    int directLed[4] = { -1, -1, -1, -1 }; // UIC 0x08 direct brightness override (0..200), -1 = auto
+    uint8_t lcdMode = 0;          // UIC 0x11 (0 = screen on, 1/2 = screen off)
+
+    void StartHomePattern(const uint8_t* data, size_t len);
+    void StopHomePattern();
+    void SetDirectLed(uint8_t id, uint8_t brightness);
+    void Tick(double dtMs);
+    float HomeBrightness() const;
+    UicBatteryLed BatteryLed(bool poweredOff, uint8_t batteryLevel, bool chargerIn, bool charging) const;
 };
 
 // What the UIC keeps in its own memory while the system chip is off or being restarted.
@@ -52,6 +84,7 @@ struct UicKeep {
     // Boot parameter register: 0x17 writes 1 byte, 0x18 reads it back (LVC 0x133ea: 0xFF -> GetBootParam = 1).
     uint8_t bootParam18 = 0;
     bool standby = false;        // "01 03" was the last power command: the Wi-Fi chip is left listening
+    UicLedState leds;
 };
 
 class Uic final : public soc::SpiDevice {

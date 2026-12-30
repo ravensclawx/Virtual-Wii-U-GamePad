@@ -27,6 +27,15 @@ enum class PowerState {
     Running,
 };
 
+enum class BatteryLed {
+    Off = 0,
+    Blue = 1,
+    BlueBlink = 2,
+    Red = 3,
+    RedBlink = 4,
+    Amber = 5,
+};
+
 struct Status {
     PowerState power = PowerState::Off;
     int bootMode = 0;               // 0=Normal, 5=Pairing, 9=TV Remote, 14=Quick Start / Standalone
@@ -34,6 +43,8 @@ struct Status {
     bool wakeListening = false;     // WoWL listener active while in Standby
     uint8_t wakeChannel = 0;
     bool hasWakeMemory = false;     // Saved WoWL filter present in Wi-Fi memory
+    float homeLed = 0.0f;           // 0..1 live HOME button blue notification LED brightness (UIC 0x0C/0x08/0x14)
+    BatteryLed batteryLed = BatteryLed::Off;
 };
 
 // Starts the GamePad from the system files in `dir` (flash.bin, uic_eeprom.bin). False with a message in
@@ -65,6 +76,7 @@ void Headphones(bool in);                        // a plug in the headphone sock
 bool HeadphonesIn();
 void Charger(bool in);                           // the AC adapter
 bool ChargerIn();
+void Charging(bool active);                      // actively charging (false when unplugged or 100% full)
 // The battery's charge: 6 full .. 2 low, and 1 empty, at which the firmware switches the GamePad off.
 void Battery(int level);
 int BatteryLevel();

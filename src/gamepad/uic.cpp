@@ -1,11 +1,140 @@
 // See uic.h.
 #include "debug/switches.h"
 #include "gamepad/uic.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
 namespace gamepad {
+
+// STM8 UMI_ HOME LED waveform engine (verified from UMI_ 0xa560..0xa740 & LVC_ 0x0b6630):
+// - pattern[0]: step count (1..32; 0 stops/turns off)
+// - pattern[1]: repeat count (0 or 0xFF = infinite)
+// - pattern[2]: tick unit / repeat-timing scale (20 ms base tick)
+// - pattern[3]: initial brightness (0..200; 0xFF = keep current brightness)
+// - pattern[4 + 3*i + 0..2]: (targetBrightness 0..200, rampTicks, holdTicks)
+// - pattern[100]: final brightness after repeats complete
+void UicLedState::StartHomePattern(const uint8_t* data, size_t len) {
+    std::memset(pattern, 0, sizeof pattern);
+    if (data && len > 0) std::memcpy(pattern, data, std::min(len, sizeof pattern));
+    directLed[0] = -1;
+    const uint8_t nSteps = std::min<uint8_t>(pattern[0], 32);
+    if (nSteps == 0) {
+        patternActive = false;
+        curBrightness = 0.0f;
+        return;
+    }
+    if (pattern[3] != 0xFFu) {
+        curBrightness = float(std::min<int>(pattern[3], 200));
+    }
+    startBrightness = curBrightness;
+    step = 0;
+    inHold = false;
+    phaseMs = 0.0;
+    // In LVC_ 0x0b6630: hdr=[5, 0, 10, 0] -> pattern[1]=0 (start/mode), pattern[2]=10 (repeats or 0/0xFF infinite).
+    // If pattern[2] == 0 or 0xFF, loop indefinitely until LVC_ sends 0x14 or all-zero 0x0C.
+    repeatsLeft = (pattern[2] == 0 || pattern[2] == 0xFFu) ? -1 : int(pattern[2]);
+    patternActive = true;
+}
+
+void UicLedState::StopHomePattern() {
+    patternActive = false;
+    directLed[0] = -1;
+    curBrightness = 0.0f;
+}
+
+void UicLedState::SetDirectLed(uint8_t id, uint8_t brightness) {
+    if (id > 3) id = 3;
+    const int val = std::min<int>(brightness, 200);
+    if (id == 0) {
+        patternActive = false;
+        curBrightness = float(val);
+    }
+    directLed[id] = val;
+}
+
+void UicLedState::Tick(double dtMs) {
+    if (!patternActive || dtMs <= 0.0) return;
+    const uint8_t nSteps = std::min<uint8_t>(pattern[0], 32);
+    if (nSteps == 0) {
+        patternActive = false;
+        curBrightness = 0.0f;
+        return;
+    }
+    constexpr double kTickMs = 20.0;
+    double rem = std::min(dtMs, 250.0);
+    int guard = 0;
+    while (rem > 0.0 && patternActive && guard++ < 64) {
+        const float target = float(std::min<int>(pattern[4 + 3 * step + 0], 200));
+        const double rampMs = double(pattern[4 + 3 * step + 1]) * kTickMs;
+        const double holdMs = double(pattern[4 + 3 * step + 2]) * kTickMs;
+        if (!inHold) {
+            if (rampMs <= 0.0) {
+                curBrightness = target;
+                inHold = true;
+                phaseMs = 0.0;
+                continue;
+            }
+            const double left = rampMs - phaseMs;
+            if (rem < left) {
+                phaseMs += rem;
+                const float t = float(phaseMs / rampMs);
+                curBrightness = startBrightness + (target - startBrightness) * t;
+                rem = 0.0;
+            } else {
+                rem -= left;
+                curBrightness = target;
+                inHold = true;
+                phaseMs = 0.0;
+            }
+        } else {
+            const double left = holdMs - phaseMs;
+            if (rem < left) {
+                phaseMs += rem;
+                curBrightness = target;
+                rem = 0.0;
+            } else {
+                rem -= std::max(0.0, left);
+                step++;
+                if (step >= nSteps) {
+                    if (repeatsLeft > 0) repeatsLeft--;
+                    if (repeatsLeft == 0) {
+                        patternActive = false;
+                        curBrightness = float(std::min<int>(pattern[100], 200));
+                        break;
+                    }
+                    step = 0;
+                }
+                startBrightness = curBrightness;
+                inHold = false;
+                phaseMs = 0.0;
+            }
+        }
+    }
+}
+
+float UicLedState::HomeBrightness() const {
+    if (directLed[0] >= 0) return std::clamp(float(directLed[0]) / 200.0f, 0.0f, 1.0f);
+    return std::clamp(curBrightness / 200.0f, 0.0f, 1.0f);
+}
+
+UicBatteryLed UicLedState::BatteryLed(bool poweredOff, uint8_t batteryLevel, bool chargerIn, bool charging) const {
+    // Direct UIC 0x08 hardware overrides (1=Blue, 2=Red, 3=Amber)
+    if (directLed[3] > 0) return UicBatteryLed::Amber;
+    if (directLed[2] > 0) return UicBatteryLed::Red;
+    if (directLed[1] > 0) return UicBatteryLed::Blue;
+
+    // Actively charging shows solid Amber/Orange even in Off or Standby (turns off when 100% full)
+    if (chargerIn && charging) return UicBatteryLed::Amber;
+    if (poweredOff) return UicBatteryLed::Off;
+
+    // Running: display-off power save blinks Blue; low battery glows Red / blinks Red when critical
+    if (lcdMode != 0) return UicBatteryLed::BlueBlink;
+    if (batteryLevel <= 2) return UicBatteryLed::RedBlink;
+    if (batteryLevel == 3) return UicBatteryLed::Red;
+    return UicBatteryLed::Blue;
+}
 
 struct Uic::Impl {
     Uic& self;
@@ -262,16 +391,26 @@ struct Uic::Impl {
             memset(keep.startData, 0, sizeof keep.startData);
             memcpy(keep.startData, cmd + 1, size_t(ncmd - 1) < sizeof keep.startData ? size_t(ncmd - 1) : sizeof keep.startData);
         }
-        if (!active && ncmd >= 2 && cmd[0] == 0x0c) {       /* (see block0c) */
+        if (!active && ncmd >= 2 && cmd[0] == 0x0c) {       /* HOME button notification LED waveform (0x66 bytes) */
             memset(block0c, 0, sizeof block0c);
             memcpy(block0c, cmd + 1, size_t(ncmd - 1) < sizeof block0c ? size_t(ncmd - 1) : sizeof block0c);
+            keep.leds.StartHomePattern(cmd + 1, size_t(ncmd - 1));
         }
-        if (!active && ncmd >= 1 && cmd[0] == 0x14) seen14++;
+        if (!active && ncmd >= 3 && cmd[0] == 0x08) {       /* Direct LED brightness: 08 <id 0..3> <0..200> */
+            keep.leds.SetDirectLed(cmd[1], cmd[2]);
+        }
+        if (!active && ncmd >= 1 && cmd[0] == 0x14) {       /* Stop HOME LED pattern */
+            seen14++;
+            keep.leds.StopHomePattern();
+        }
         if (!active && ncmd >= 1 && cmd[0] == 0x17) {
             seen17++;
             if (ncmd >= 2) keep.bootParam18 = cmd[1];
         }
-        if (!active && ncmd >= 2 && cmd[0] == 0x11) lcd_mode = cmd[1];                   /* the screen's state: see the report */
+        if (!active && ncmd >= 2 && cmd[0] == 0x11) {
+            lcd_mode = cmd[1];                              /* the screen's state: see the report */
+            keep.leds.lcdMode = lcd_mode;
+        }
         if (!active && ncmd >= 5 && cmd[0] == 0x1b) memcpy(keep.subParam, cmd + 1, 4);   /* the second start parameter */
         /* 01 <mode>: the SoC asks the UIC to restart it in another mode. The firmware's MC_STATE module
            (LVC 0x30932) maps its app ids back to raw UIC modes (inverse of the boot-mode table at

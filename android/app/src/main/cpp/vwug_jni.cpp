@@ -917,10 +917,19 @@ JNIEXPORT void JNICALL
 Java_com_virtualwiiu_gamepad_NativeBridge_nativeSetHostState(JNIEnv*, jobject,
                                                              jint battery1to6,
                                                              jboolean chargerIn,
+                                                             jboolean charging,
                                                              jboolean headphonesIn) {
     gamepad::Battery(std::clamp<int>(battery1to6, 1, 6));
     gamepad::Charger(chargerIn == JNI_TRUE);
+    gamepad::Charging(charging == JNI_TRUE);
     gamepad::Headphones(headphonesIn == JNI_TRUE);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_virtualwiiu_gamepad_NativeBridge_nativeGetLedState(JNIEnv*, jobject) {
+    const auto gs = gamepad::GetStatus();
+    const int home = std::clamp<int>(int(gs.homeLed * 1000.0f + 0.5f), 0, 1000);
+    return (int(gs.batteryLed) << 16) | home;
 }
 
 JNIEXPORT void JNICALL
@@ -1115,6 +1124,8 @@ Java_com_virtualwiiu_gamepad_NativeBridge_nativeGetStatusJson(JNIEnv* env, jobje
        << ",\"cameraOn\":" << (gamepad::CameraOn() ? "true" : "false")
        << ",\"micOn\":" << (gamepad::MicrophoneOn() ? "true" : "false")
        << ",\"nfcDiscovering\":" << ((gNfc && gNfc->IsDiscovering()) ? "true" : "false")
+       << ",\"homeLed\":" << gs.homeLed
+       << ",\"batteryLed\":" << int(gs.batteryLed)
        << "}";
     return env->NewStringUTF(os.str().c_str());
 }

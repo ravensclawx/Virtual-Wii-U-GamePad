@@ -279,6 +279,8 @@ class MainActivity : ComponentActivity() {
         var opacity by opacityState
         var touchControls by touchControlsState
         var volume by volumeState
+        var homeLed by remember { mutableFloatStateOf(0f) }
+        var batteryLed by remember { mutableIntStateOf(0) }
 
         // 20 Hz rumble + 2 Hz host state / camera / mic sync (display blitting runs on a
         // dedicated event-driven native thread woken immediately when LVC_ publishes a frame).
@@ -320,6 +322,10 @@ class MainActivity : ComponentActivity() {
                 } else {
                     hostSensors.setRumble(statusState.value.rumbling)
                 }
+                // 20 Hz lightweight hardware LED sync (HOME notification waveform + Battery LED state)
+                val ledPacked = bridge.nativeGetLedState()
+                batteryLed = (ledPacked ushr 16) and 0xFF
+                homeLed = (ledPacked and 0xFFFF) / 1000f
                 tick++
                 delay(50L)
             }
@@ -337,6 +343,8 @@ class MainActivity : ComponentActivity() {
             showControls = touchControls,
             acceptTouch = acceptTouch,
             opacity = opacity,
+            homeLed = homeLed,
+            batteryLed = batteryLed,
             onOpenMenu = { showSheet = true },
             onPressTv = { bridge.nativePressTv() },
             onPressPower = { bridge.nativePressPower() },
