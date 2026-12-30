@@ -51,6 +51,6 @@ copy_mingw_deps "$STAGE/virtual-wii-u-gamepad.exe"
 
 ZIP_PATH="$DIST_DIR/${PKG_NAME}.zip"
 rm -f "$ZIP_PATH"
-(cd "$DIST_DIR" && zip -qr "$ZIP_PATH" "$PKG_NAME")
+(cd "$DIST_DIR" && zip -qr "${PKG_NAME}.zip" "$PKG_NAME")
 
 echo "Packaged Windows archive: $ZIP_PATH"
